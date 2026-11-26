@@ -5,9 +5,12 @@
   1. 환경변수 KAKAO_DB_KEY / KAKAO_DB_PATH / KAKAO_USER_ID
   2. KAKAO_ENV_FILE 이 가리키는 파일의 `이름=값` 줄 (권한 600 권장, 위치는 사용자가 정한다)
 
-열쇠가 없으면 `kakaocli status`(15~60초)로 Device UUID를 읽어 derive-key.py로 만든다.
-이때는 KAKAO_USER_ID(또는 user_id 인자)가 있어야 한다.
-DB 경로가 없으면 `kakaocli status`의 Database name으로 찾는다(느리다).
+DB 고르기(맥 이전·카톡 재설치 대비):
+  카톡 폴더의 DB 파일(이름이 16진 78자)을 최근에 쓰인 것부터 본다. KAKAO_USER_ID(또는 user_id 인자)가
+  있으면 이 맥의 기기 UUID(ioreg IOPlatformUUID)로 열쇠를 만들어, 그 열쇠로 열리는 가장 최근 DB를 쓴다.
+  맥을 옮기면 예전 맥 DB도 함께 옮겨 오고 예전 열쇠로 여전히 열리므로, env 파일의 KAKAO_DB_PATH·KAKAO_DB_KEY가
+  예전 DB를 가리키면 오류 없이 멈춘 옛 글만 읽게 된다. 그래서 env 값은 이 맥 열쇠로 열리는 DB가 없을 때만 쓰고,
+  env 값과 고른 DB가 다르면 stderr에 한 번 알린다(SKILL.md §7-1로 env 파일을 새로 만들면 조용해진다).
 
 왜 kakaocli query를 부르지 않나: kakaocli는 열쇠를 `--key` 인자로만 받는다(QueryCommand.swift).
 인자는 프로세스 명령줄이라 실행되는 동안 ps·pgrep -f·활동 모니터에 열쇠 전문이 보인다
@@ -53,23 +56,104 @@ def env_val(name: str) -> str:
     return ''
 
 
-def derive_key(user_id: object = None) -> str:
-    k = env_val('KAKAO_DB_KEY')
-    if k:
-        return k
-    uid = str(user_id or env_val('KAKAO_USER_ID'))
-    if not uid:
-        raise RuntimeError('열쇠가 없다: KAKAO_DB_KEY를 두거나 KAKAO_USER_ID(또는 user_id 인자)를 줘라')
+def device_uuid() -> str:
+    """이 맥의 IOPlatformUUID. 카톡 DB 열쇠와 DB 이름이 이 값에서 나온다."""
+    try:
+        out = subprocess.run(['/usr/sbin/ioreg', '-rd1', '-c', 'IOPlatformExpertDevice'],
+                             capture_output=True, text=True, timeout=30).stdout
+        m = re.search(r'"IOPlatformUUID" = "([0-9A-Fa-f-]{36})"', out)
+        if m:
+            return m.group(1)
+    except (OSError, subprocess.SubprocessError):
+        pass
     st = subprocess.run(['kakaocli', 'status'], capture_output=True, text=True, timeout=120).stdout
     m = re.search(r'Device UUID:\s*(\S+)', st)
     if not m:
-        raise RuntimeError('kakaocli status에 Device UUID가 없다 (전체 디스크 접근 권한 확인)')
-    r = subprocess.run([sys.executable, os.path.join(HERE, 'derive-key.py'), m.group(1), uid],
+        raise RuntimeError('기기 UUID를 못 읽었다 (ioreg, kakaocli status 모두 실패)')
+    return m.group(1)
+
+
+def key_for(uuid: str, uid: str) -> str:
+    r = subprocess.run([sys.executable, os.path.join(HERE, 'derive-key.py'), uuid, uid],
                        capture_output=True, text=True, timeout=60)
     k = r.stdout.strip()
     if r.returncode or not re.fullmatch(r'[0-9a-f]{256}', k):
         raise RuntimeError('키 유도 실패')
     return k
+
+
+def db_candidates(folder: str = '') -> list:
+    """카톡 폴더의 DB 파일, 최근에 쓰인 것(본 파일·-wal 중 늦은 쪽)부터."""
+    folder = folder or CONTAINER_DB_DIR
+    try:
+        names = [n for n in os.listdir(folder) if re.fullmatch(r'[0-9a-f]{78}(\.db)?', n)]
+    except OSError:
+        return []
+
+    def touched(path: str) -> float:
+        return max((os.path.getmtime(x) for x in (path, path + '-wal') if os.path.exists(x)), default=0.0)
+
+    paths = [os.path.join(folder, n) for n in names]
+    return sorted(paths, key=lambda p: (-touched(p), p))
+
+
+def pick_db(candidates: list, device_key: str, env_db: str, env_key: str, opens) -> tuple:
+    """(DB 경로, 열쇠, 알림)을 고른다. opens(경로, 열쇠) -> bool 은 시험에서 바꿔 끼운다.
+
+    1. 이 맥 열쇠로 열리는 가장 최근 DB
+    2. 없으면 env의 KAKAO_DB_PATH·KAKAO_DB_KEY(그 짝이 열릴 때)
+    3. 둘 다 아니면 env 열쇠로 열리는 가장 최근 DB
+    """
+    if device_key:
+        for c in candidates:
+            if opens(c, device_key):
+                note = ''
+                if env_db and os.path.abspath(env_db) != os.path.abspath(c):
+                    note = ('KAKAO_DB_PATH가 이 맥 카톡 DB가 아니다(맥 이전·재설치 뒤 옛 DB). '
+                            '이 맥 DB를 쓴다 — env 파일은 SKILL.md §7-1로 새로 만들어라')
+                elif env_key and env_key != device_key:
+                    note = 'KAKAO_DB_KEY가 이 맥 DB와 맞지 않아 이 맥 값으로 다시 만들었다(SKILL.md §7-1)'
+                return c, device_key, note
+    if env_db and env_key and os.path.exists(env_db) and opens(env_db, env_key):
+        return env_db, env_key, ''
+    if env_key:
+        for c in candidates:
+            if opens(c, env_key):
+                return c, env_key, ''
+    raise RuntimeError('열리는 카톡 DB가 없다: KAKAO_USER_ID를 두거나 SKILL.md §7-1로 env 파일을 새로 만들어라')
+
+
+_resolved: dict = {}  # user id → (DB 경로, 열쇠)
+
+
+def _opens(db: str, key: str) -> bool:
+    try:
+        lib = _sqlcipher()
+        h = _open(lib, db, key)
+    except RuntimeError:
+        return False
+    lib.sqlite3_close(h)
+    return True
+
+
+def resolve(user_id: object = None) -> tuple:
+    uid = str(user_id or env_val('KAKAO_USER_ID') or '')
+    if uid in _resolved:
+        return _resolved[uid]
+    env_db = os.path.expanduser(env_val('KAKAO_DB_PATH'))
+    env_key = env_val('KAKAO_DB_KEY')
+    if not uid and not env_key:
+        raise RuntimeError('열쇠가 없다: KAKAO_DB_KEY를 두거나 KAKAO_USER_ID(또는 user_id 인자)를 줘라')
+    device_key = key_for(device_uuid(), uid) if uid else ''
+    db, key, note = pick_db(db_candidates(), device_key, env_db, env_key, _opens)
+    if note:
+        print(f'NOTE {note}', file=sys.stderr)
+    _resolved[uid] = (db, key)
+    return db, key
+
+
+def derive_key(user_id: object = None) -> str:
+    return resolve(user_id)[1]
 
 
 SQLITE_OK, SQLITE_ROW, SQLITE_DONE = 0, 100, 101
@@ -170,22 +254,16 @@ def query_db(db: str, key: str, sql: str) -> list:
         lib.sqlite3_close(h)
 
 
-def find_db_path() -> str:
-    st = subprocess.run(['kakaocli', 'status'], capture_output=True, text=True, timeout=120).stdout
-    m = re.search(r'Database name:\s*(\S+)', st)
-    p = os.path.join(CONTAINER_DB_DIR, m.group(1)) if m else ''
-    if not p or not os.path.exists(p):
-        raise RuntimeError('DB 파일을 못 찾았다: KAKAO_DB_PATH를 두거나 kakaocli status의 Database name 확인')
-    return p
-
-
 def db_path() -> str:
-    db = os.path.expanduser(env_val('KAKAO_DB_PATH'))
-    return db if db and os.path.exists(db) else find_db_path()
+    """resolve()가 고른 DB. 아직 안 골랐으면 env 값으로 고른다."""
+    if _resolved:
+        return next(iter(_resolved.values()))[0]
+    return resolve()[0]
 
 
 def q(key: str, sql: str) -> list:
-    return query_db(db_path(), key, sql)
+    db = next((d for d, k in _resolved.values() if k == key), '') or db_path()
+    return query_db(db, key, sql)
 
 
 def main() -> int:

@@ -24,6 +24,12 @@ macOS 카카오톡 데스크톱의 로컬 DB를 [kakaocli](https://github.com/si
 - 복제한 카톡 앱 등 다른 대상 앱(`--bundle-id`·`--pid`)
 - 오픈채팅 스레드 답장(`scope=3`, `threadId`) 판정
 
+## katok·kakao-route와 함께 쓸 때 (2026-11-26)
+
+- 글은 [katok](https://github.com/nemc-team/katok-private)으로 보낸다. 사진·파일·사진 묶음·답장·멘션은 `kakao-route … --confirm`으로 보낸다. kakao-route가 이 저장소의 `scripts/kakao-send.py`를 부른다.
+- `kakaocli send`는 쓰지 않는다. 방 이름 일부만 맞아도 방을 고르고, `--me`를 무시하고 다른 방을 찾은 적이 있다. `kakaocli`는 읽기 전용 조회에만 쓴다.
+- 맥을 옮겼거나 카톡을 다시 설치했으면 env 파일(SKILL.md §7-1)을 새로 만든다. `scripts/kakao_db.py`는 `KAKAO_USER_ID`가 있으면 이 맥 열쇠로 열리는 가장 최근 DB를 스스로 고르고, env 값이 옛 DB를 가리키면 `NOTE`로 알린다.
+
 ## 설치
 
 필요한 것: macOS, 카카오톡 데스크톱(로그인 상태), [kakaocli](https://github.com/silver-flight-group/kakaocli)(`brew install silver-flight-group/tap/kakaocli`), python3 3.9 이상(macOS 기본 `/usr/bin/python3`도 된다). 권한은 SKILL.md §1.

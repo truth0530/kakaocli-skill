@@ -279,7 +279,9 @@ FROM NTOpenLink o
 
 ### 7-1. env 파일 만들기 (한 번)
 
-위치는 정해져 있지 않다 — 사용자가 고른다. 예: `~/.config/<이름>/secrets.env`, 권한 600. DB 파일 이름은 `kakaocli status`의 `Database name:`이다.
+위치는 정해져 있지 않다 — 사용자가 고른다. 예: `~/.config/<이름>/secrets.env`, 권한 600.
+
+**맥을 옮겼거나 카톡을 다시 설치했으면 이 파일을 새로 만든다.** 예전 맥의 DB도 함께 옮겨 오고 예전 열쇠로 여전히 열려서, 옛 값이 남아 있으면 오류 없이 멈춘 옛 글만 읽는다. `kakaocli status`의 `Database name:`도 그 옛 DB를 가리킨 적이 있다. 그래서 아래처럼 이 맥의 기기 UUID와 가장 최근에 쓰인 DB 파일로 만든다. `kakao_db.py`는 `KAKAO_USER_ID`가 있으면 이 맥 열쇠로 열리는 가장 최근 DB를 스스로 고르고, env 값이 다르면 `NOTE`를 stderr에 한 번 찍는다.
 
 ```bash
 ENVF=~/.config/<이름>/secrets.env
@@ -288,10 +290,10 @@ cp "$ENVF" "$ENVF.bak-$(date +%Y%m%d)"                      # 바꾸기 전 백�
 sed -i '' '/^KAKAO_DB_KEY=/d;/^KAKAO_DB_PATH=/d;/^KAKAO_USER_ID=/d' "$ENVF"   # 예전 줄 지우기
 
 UID_=<USER_ID>
-ST=$(kakaocli status)
-UUID=$(printf '%s\n' "$ST" | awk -F': *' '/Device UUID/{print $2}')
-DBNAME=$(printf '%s\n' "$ST" | awk -F': *' '/Database name/{print $2}')
-DB="$HOME/Library/Containers/com.kakao.KakaoTalkMac/Data/Library/Application Support/com.kakao.KakaoTalkMac/$DBNAME"
+UUID=$(ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '/IOPlatformUUID/{print $4}')   # 이 맥의 기기 UUID
+DIR="$HOME/Library/Containers/com.kakao.KakaoTalkMac/Data/Library/Application Support/com.kakao.KakaoTalkMac"
+DBNAME=$(cd "$DIR" && ls -t | grep -E '^[0-9a-f]{78}$' | head -1)   # 가장 최근에 쓰인 DB
+DB="$DIR/$DBNAME"
 KEY=$(python3 scripts/derive-key.py "$UUID" "$UID_")
 [ -f "$DB" ] && printf 'KAKAO_DB_KEY=%s\nKAKAO_DB_PATH="%s"\nKAKAO_USER_ID=%s\n' "$KEY" "$DB" "$UID_" >> "$ENVF"
 unset KEY
