@@ -12,6 +12,14 @@
 // 출력: 한 줄 JSON {ok, step, view, front0, front1, ...}. 실제 전송 성공 판정은 이 출력이 아니라 DB의 새 행 type.
 ObjC.import('Foundation');
 ObjC.import('CoreGraphics');
+// 이름 없는 단체방 제목은 멤버 이름을 쉼표로 이은 것인데, 카톡 목록·창과 아카이브(DB)의 멤버 순서가 다를 수 있다
+// (2026-12-04 실측: 아카이브 「가, 나, 다」, 목록 「다, 나, 가」). DB에는 그 순서 정보가 없어, 쉼표가 있는 이름끼리는
+// 멤버 묶음을 정렬해 비교한다. 같은 사람들로 된 창이 둘 이상이면 창을 고르지 않고 멈춘다(AMBIGUOUS_WINDOWS).
+function memberKey(s) { return String(s).normalize('NFC').split(',').map((x) => x.trim()).filter(Boolean).sort().join('\u0000'); }
+function sameTitle(a, b) {
+  const x = String(a).normalize('NFC'), y = String(b).normalize('NFC');
+  return x === y || (x.indexOf(',') >= 0 && y.indexOf(',') >= 0 && memberKey(x) === memberKey(y));
+}
 
 // 열기 시트·확인 시트가 뜨면서 채팅 창이 사용자가 보던 창 위로 올라올 때가 있다(2026-11-18: Aside가 맨 앞일 때 올라왔고
 // Ghostty가 맨 앞일 때는 아래에 머물렀다). 화면 맨 위 보통 창이 카톡 것이고 카톡이 맨 앞 앱이 아니면, 그 순간 맨 앞 앱의
@@ -97,7 +105,7 @@ function axFindAll(el, role, depth, acc) {
 }
 function axSheet(pid, title) {
   const app = $.AXUIElementCreateApplication(pid);
-  const win = axArr(app, 'AXWindows').find((x) => axStr(x, 'AXTitle') === title);
+  const win = axArr(app, 'AXWindows').find((x) => sameTitle(axStr(x, 'AXTitle') || '', title));
   return win && axArr(win, 'AXChildren').find((x) => axStr(x, 'AXRole') === 'AXSheet');
 }
 function nsArray(items) {
@@ -187,7 +195,9 @@ function run(argv) {
     p = k.p;
   } catch (e) { return done({ step: 'AX_ERROR', err: String(e).slice(0, 200) }); }
   const hasBox = (x) => { try { return x.scrollAreas().some((sa) => sa.textAreas().some((ta) => { try { return ta.description() === '메시지 입력'; } catch (e) { return false; } })); } catch (e) { return false; } };
-  const w = (() => { try { return p.windows().find((x) => { try { return x.name() === title && hasBox(x); } catch (e) { return false; } }); } catch (e) { return null; } })();
+  const ws = (() => { try { return p.windows().filter((x) => { try { return sameTitle(x.name(), title) && hasBox(x); } catch (e) { return false; } }); } catch (e) { return []; } })();
+  if (ws.length > 1) return done({ step: 'AMBIGUOUS_WINDOWS', count: ws.length });
+  const w = ws[0];
   if (!w) return done({ step: 'WINDOW_NOT_OPEN', title });
   if (w.sheets.length) return done({ step: 'SHEET_ALREADY_OPEN' });
   const btn = w.buttons().find((b) => { try { return String(b.help() || '').indexOf('파일전송') === 0; } catch (e) { return false; } });

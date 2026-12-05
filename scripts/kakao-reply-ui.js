@@ -21,6 +21,14 @@
 // Return 키는 쓰지 않는다. 출력: 한 줄 JSON {ok, step, ...}. 실제 전송·답장 연결 판정은 DB(type 26 + attachment.src_logId, 또는 scope 3 + threadId).
 ObjC.import('Foundation');
 
+// 이름 없는 단체방 제목은 멤버 이름을 쉼표로 이은 것인데, 카톡 목록·창과 아카이브(DB)의 멤버 순서가 다를 수 있다
+// (2026-12-04 실측: 아카이브 「가, 나, 다」, 목록 「다, 나, 가」). DB에는 그 순서 정보가 없어, 쉼표가 있는 이름끼리는
+// 멤버 묶음을 정렬해 비교한다. 같은 사람들로 된 창이 둘 이상이면 창을 고르지 않고 멈춘다(AMBIGUOUS_WINDOWS).
+function memberKey(s) { return String(s).normalize('NFC').split(',').map((x) => x.trim()).filter(Boolean).sort().join('\u0000'); }
+function sameTitle(a, b) {
+  const x = String(a).normalize('NFC'), y = String(b).normalize('NFC');
+  return x === y || (x.indexOf(',') >= 0 && y.indexOf(',') >= 0 && memberKey(x) === memberKey(y));
+}
 function kakaoProcess(se) {
   const env = $.NSProcessInfo.processInfo.environment;
   const get = (k) => { const v = env.objectForKey(k); return v.isNil() ? '' : ObjC.unwrap(v); };
@@ -67,7 +75,9 @@ function run(argv) {
     if (k.err) return done(Object.assign({ step: k.err }, k));
     p = k.p;
   } catch (e) { return done({ step: 'AX_ERROR', err: String(e).slice(0, 200) }); }
-  const w = (() => { try { return p.windows().find((x) => { try { return x.name() === title; } catch (e) { return false; } }); } catch (e) { return null; } })();
+  const ws = (() => { try { return p.windows().filter((x) => { try { return sameTitle(x.name(), title); } catch (e) { return false; } }); } catch (e) { return []; } })();
+  if (ws.length > 1) return done({ step: 'AMBIGUOUS_WINDOWS', count: ws.length });
+  const w = ws[0];
   if (!w) return done({ step: 'WINDOW_NOT_OPEN', title });
 
   const header = () => { try { return w.staticTexts.value().find((v) => /에게 (답장|댓글)$/.test(String(v))) || null; } catch (e) { return null; } };

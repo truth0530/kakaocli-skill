@@ -1,6 +1,6 @@
 // 카카오톡 본창 채팅 목록에서 닫힌 채팅 창을 연다. 마우스·클립보드를 쓰지 않고 카톡을 앞으로 띄우지 않는다
 // (System Events 접근성 + Return 키 하나를 카톡 PID에만).
-// 사용: osascript -l JavaScript kakao-open-ui.js <창 제목> <find|open> [hint] [via] [side] [near]
+// 사용: osascript -l JavaScript kakao-open-ui.js <창 제목> <find|open> [hint] [via] [side] [near] [scan]
 //  find : 목록에서 그 방 줄을 찾기까지만 한다(메뉴를 열지 않는다)
 //  open : 창을 연다. 그 제목의 창이 이미 있으면 아무것도 누르지 않고 ALREADY_OPEN
 //  hint : 같은 이름의 방 줄이 여럿일 때, 줄의 미리보기 글이나 줄 배지 설명에 든 말로 하나를 고른다.
@@ -9,8 +9,9 @@
 //  via  : 오픈프로필로 온 1:1 대화. 본창 줄 이름은 내 오픈프로필 이름(via)이고, 그 줄의 「채팅방 열기」는 대화 창이 아니라
 //         제목 없는 「오픈프로필 대화 목록」 창을 연다. 진짜 대화 창 제목은 상대 이름(<창 제목>)이라 목록 창의 상대 줄을 한 번 더 연다.
 //  side : 「오픈채팅 목록 분리」가 켜져 있을 때 그 방이 있는 쪽(open|chat). 주면 그쪽부터 찾는다(kakao-send.py가 DB linkId로 정해 넘긴다).
-//  near : 그 방이 그쪽 목록에서 몇 번째 줄쉼인지(0부터, 쉼표로 여럿). 주면 그 근처 줄만 읽어 찾고, 못 찾으면 예전처럼 목록을 다 읽는다
+//  near : 그 방이 그쪽 목록에서 몇 번째 줄쉼인지(0부터, 쉼표로 여럿). 주면 그 근처 줄만 읽어 찾고, 못 찾으면 NEAR_MISS로 멈춘다
 //         (kakao-send.py가 DB 순서로 세어 넘긴다 — 목록을 다 읽으면 655줄에 약 80초, 근처만 읽으면 1초 안팎).
+//  scan : 'full'이면 near 근처에 없을 때 예전처럼 목록을 다 읽는다(kakao-send.py --full-scan)
 // 대상 앱: 환경변수 KAKAO_BUNDLE_ID(기본 com.kakao.KakaoTalkMac), KAKAO_PID(있으면 그 PID 하나만, 번들 ID가 다르면 멈춤).
 // 순서(실측): 메뉴 「창 → 채팅」 AXPress(본창을 채팅 탭으로) → 본창 목록에서 첫 글자칸이 창 제목과 같은 줄을 찾는다
 //   → 카톡 설정 「오픈채팅 목록 분리」(DB NTSetting `openchatlist_issperated`)가 켜져 있으면 채팅 탭에 「채팅」·「오픈채팅」 단추가 있고
@@ -51,9 +52,20 @@ function kakaoProcess(se) {
 // 본창 목록 줄 이름이 창 제목인지. 카톡 26.10.0부터 줄 첫 글자칸에 방 종류가 붙는다(「오픈채팅, <방 이름>」·「나와의 채팅, <내 이름>」,
 // 2026-11-25 복제본 카톡 26.8.0 → 26.10.0 뒤 실측). 26.8.0까지는 방 이름만 있었다. 확인한 종류 말만 떼고 비교한다.
 const ROW_KIND = ['오픈채팅', '나와의 채팅'];
+// 이름 없는 단체방 제목은 멤버 이름을 쉼표로 이은 것인데, 카톡 목록·창과 아카이브(DB)의 멤버 순서가 다를 수 있다
+// (2026-12-04 실측: 아카이브 「가, 나, 다」, 목록 「다, 나, 가」). DB에는 그 순서 정보가 없어, 쉼표가 있는 이름끼리는
+// 멤버 묶음을 정렬해 비교한다. 같은 사람들로 된 창이 둘 이상이면 창을 고르지 않고 멈춘다(AMBIGUOUS_WINDOWS).
+function memberKey(s) { return String(s).normalize('NFC').split(',').map((x) => x.trim()).filter(Boolean).sort().join('\u0000'); }
+function sameTitle(a, b) {
+  const x = String(a).normalize('NFC'), y = String(b).normalize('NFC');
+  return x === y || (x.indexOf(',') >= 0 && y.indexOf(',') >= 0 && memberKey(x) === memberKey(y));
+}
 function sameRowName(t, title) {
   const a = String(t).normalize('NFC'), b = String(title).normalize('NFC');
-  return a === b || ROW_KIND.some((k) => a === k + ', ' + b);
+  if (a === b) return true;
+  const kind = ROW_KIND.find((k) => a.indexOf(k + ', ') === 0);
+  // 종류 말이 붙은 줄은 그 말을 뗀 나머지만 비교한다(종류 말이 멤버 이름처럼 섞여 들어가지 않게).
+  return kind ? sameTitle(a.slice(kind.length + 2), b) : sameTitle(a, b);
 }
 
 function frontName(se) {
@@ -141,7 +153,7 @@ function profileRows(p, title) {
       try {
         const c = r.uiElements[0];
         const t = c.staticTexts.value();
-        if (t.length && String(t[0]).normalize('NFC') === title.normalize('NFC')) hits.push({ c, texts: t.slice(0, 3).map((s) => String(s).slice(0, 30)) });
+        if (t.length && sameTitle(t[0], title)) hits.push({ c, texts: t.slice(0, 3).map((s) => String(s).slice(0, 30)) });
       } catch (e) {}
     }
   }
@@ -149,7 +161,9 @@ function profileRows(p, title) {
 }
 
 function run(argv) {
-  const [title, mode, hint, via, side, nearArg] = argv;
+  const [title, mode, hint, via, side, nearArg, scanArg] = argv;
+  // 짐작한 줄 번호 근처에 그 방이 없으면 기본은 바로 멈춘다(NEAR_MISS). 목록 전체 읽기(2,591줄에 240초를 넘김)는 scanArg 'full'일 때만.
+  const fullScan = scanArg === 'full';
   const nearRows = /^\d+(,\d+)*$/.test(nearArg || '') ? nearArg.split(',').map(Number) : [];
   const se = Application('System Events');
   const t0 = Date.now();
@@ -175,7 +189,7 @@ function run(argv) {
     const p = k.p;
     const names = () => { try { return p.windows.name(); } catch (e) { return []; } };
     const nfc = (s) => String(s).normalize('NFC');
-    const count = (t) => names().filter((n) => nfc(n) === nfc(t)).length;
+    const count = (t) => names().filter((n) => sameTitle(n, t)).length;
     const same = count(title);
     if (same > 1) return done({ step: 'AMBIGUOUS_WINDOWS', count: same });
     if (same === 1) return done({ ok: true, step: 'ALREADY_OPEN' });
@@ -298,7 +312,10 @@ function run(argv) {
         phase = 'rows';
       }
       // 짐작한 줄 번호는 그 방이 있는 쪽 목록 기준이다(분리가 꺼져 있으면 한 목록 기준)
-      if (nearRows.length && (!s || s === side)) found = findNear(nearRows);
+      if (nearRows.length && (!s || s === side)) {
+        found = findNear(nearRows);
+        if (!found && !fullScan) { out.rowCount = rowCount; lap('find'); return done({ step: 'NEAR_MISS' }); }
+      }
       if (found) { if (hint) out.hint = hint; break; }
       found = findRows();
       rowCount = texts.length;

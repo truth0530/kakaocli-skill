@@ -139,7 +139,8 @@ def open_window(a: argparse.Namespace) -> dict[str, object]:
     if in_folder:
         # 묶음 줄(조용한 채팅방·오픈프로필) 안의 방은 본창 목록에 줄이 없다 — 목록을 다 읽어도(약 80초) 못 찾는다
         return {'ok': False, 'step': 'ROOM_IN_FOLDER'}
-    return osa('kakao-open-ui.js', a.window, 'open', a.open_hint or '', '', side, near, timeout=240)
+    return osa('kakao-open-ui.js', a.window, 'open', a.open_hint or '', '', side, near,
+               'full' if a.full_scan else '', timeout=240)
 
 
 def with_window(a: argparse.Namespace, call, lines: list[str]) -> dict[str, object]:
@@ -214,6 +215,8 @@ def main() -> int:
     ap.add_argument('--open', action='store_true', help='창이 닫혀 있으면 본창 목록에서 연다')
     ap.add_argument('--open-only', action='store_true', help='창만 열고 보내지 않는다')
     ap.add_argument('--open-hint', default='', help='같은 이름 방이 여럿일 때 미리보기 글로 고르는 말')
+    ap.add_argument('--full-scan', action='store_true',
+                    help='짐작한 줄 근처에 방이 없을 때 목록 전체를 읽는다(느리다, 기본은 NEAR_MISS로 멈춤)')
     ap.add_argument('--bundle-id', help='대상 앱 번들 ID(기본 com.kakao.KakaoTalkMac)')
     ap.add_argument('--pid', type=int, help='대상 앱 PID(번들 ID가 다르면 멈춘다)')
     ap.add_argument('--me', type=int, help='내 user id (없으면 KAKAO_USER_ID)')
