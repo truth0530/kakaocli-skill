@@ -79,7 +79,16 @@ def same_text(got: object, want: str) -> bool:
     return n(got) == n(want)
 
 
-def osa(script: str, *args: str, timeout: int = 90) -> dict[str, object]:
+def max_wait() -> float:
+    """사용자가 손을 뗄 때까지 기다리는 최대 초(JS의 KAKAO_MAX_WAIT와 같은 값·기본값)."""
+    try:
+        v = float(os.environ.get('KAKAO_MAX_WAIT', '60'))
+        return v if v >= 0 else 60.0
+    except ValueError:
+        return 60.0
+
+
+def osa(script: str, *args: str, timeout: float = 90) -> dict[str, object]:
     try:
         r = subprocess.run(['osascript', '-l', 'JavaScript', os.path.join(HERE, script), *args],
                            capture_output=True, text=True, timeout=timeout)
@@ -400,7 +409,9 @@ def send_attachment(a: argparse.Namespace, kind: str, paths: list[str], key: str
 
         res = with_window(a, lambda: attach_ui(a, 'send', staged, arrived, bundle), lines)
         print('\n'.join(lines + [json.dumps(res, ensure_ascii=False)]))
-        if not res.get('ok'):
+        if not res.get('ok') and res.get('mayHaveSent'):
+            print(f"{res.get('step')} 전송 여부가 분명하지 않아 DB로 확인한다")
+        elif not res.get('ok'):
             print(f"FAIL {res.get('step')}")
             return 1, ''
         for _ in range(30):
@@ -434,13 +445,15 @@ def attach_ui(a: argparse.Namespace, mode: str, staged: list[str], arrived=None,
     다음 것을 보낸다(arrived). --paste면 클립보드 붙여넣기(kakao-clip-ui.js): 카톡이 몇 초 앞으로 온다.
     """
     if a.paste:
-        return osa('kakao-clip-ui.js', a.window, mode, *staged)
+        return osa('kakao-clip-ui.js', a.window, mode, *staged, timeout=90 + max_wait())
     if bundle:
-        return osa('kakao-attach-ui.js', a.window, mode, *[os.path.basename(p) for p in staged], timeout=150)
+        return osa('kakao-attach-ui.js', a.window, mode, *[os.path.basename(p) for p in staged], timeout=150 + max_wait())
     res: dict[str, object] = {'ok': False, 'step': 'NO_FILES'}
     for i, path in enumerate(staged):
-        res = osa('kakao-attach-ui.js', a.window, mode, os.path.basename(path))
+        res = osa('kakao-attach-ui.js', a.window, mode, os.path.basename(path), timeout=90 + max_wait())
         if not res.get('ok'):
+            if arrived and i:  # 앞의 것은 이미 나갔다 — 통째로 다시 보내지 않게 알린다
+                res['step'] = f"{res.get('step')}_AFTER_{i}"
             return res
         if arrived and i + 1 < len(staged) and not arrived(i + 1):
             return {'ok': False, 'step': f'NOT_IN_DB_AFTER_{i + 1}'}

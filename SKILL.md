@@ -368,6 +368,10 @@ python3 scripts/kakao-send.py --window "<창 제목>" --chat-id <CHAT_ID> --file
 | `FAIL EMOTICON_MISMATCH` | 다른 이모티콘이 나갔다. 다시 보내지 마라 — 그 방을 DB로 확인한다 |
 | `FAIL ASIDE_…` | Aside가 없거나 Computer Use가 꺼져 있거나 응답이 없다(§8-6). 보내지 않았다 |
 | `FAIL NO_OPEN_PANEL`·`FILE_NOT_IN_LIST`·`AMBIGUOUS_FILE`·`NO_FILE_VIEW` | 「파일전송」 열기 시트에서 멈췄다(§8-1). 보내지 않았다. `NO_FILE_VIEW`는 열기 시트가 아이콘·갤러리 보기일 때다 — 계층 보기나 목록 보기로 바꾸거나 `--paste` |
+| `FAIL USER_BUSY` | 최대 대기(`KAKAO_MAX_WAIT`, 기본 60초) 동안 사용자가 키보드·마우스에서 손을 떼지 않았다(§8-1). 카톡을 건드리지 않았고 보내지 않았다 |
+| `FAIL USER_INPUT` | 선택 창·확인 시트가 떠 있는 동안 사용자 입력이 와서 취소하고 멈췄다. 보내지 않았다. 사용자의 Return으로 나갔을 수도 있으면(`mayHaveSent`) 스크립트가 DB를 먼저 보고 `PHOTO_OK`나 `NOT_IN_DB`로 끝낸다 |
+| `FAIL PANEL_CLOSED` | 우리가 닫지 않았는데 열기 시트가 없어졌다. 보내지 않았다 |
+| `FAIL FILE_DISABLED` | 열기 시트에서 그 파일이 비활성이라 고를 수 없었고, 한 번 닫았다 다시 열어도 같았다(§8-1). 보내지 않았다 |
 | `FAIL MENTION_NOT_FOUND`·`MENTION_AMBIGUOUS`·`PICKER_NOT_SHOWN`·`WINDOW_NOT_MAIN` | 멘션 칩을 못 만들어 입력칸을 비우고 멈췄다(§8-4) |
 | `FAIL WRONG_APP`·`APP_COUNT` | `--pid`의 앱 번들 ID가 `--bundle-id`와 다르거나, 그 번들 ID 앱이 여럿 떠 있다(§8-5) |
 | `FAIL STAGE_CONFLICT` | `~/Downloads`에 같은 이름의 다른 파일이 있다. 덮지 않는다 — 파일 이름을 바꿔서 다시 |
@@ -404,6 +408,10 @@ python3 scripts/kakao-send.py --window "<창 제목>" --chat-id <CHAT_ID> --file
 - `--paste` 순서: 클립보드를 통째로 저장 → NSPasteboard에 파일 URL·`NSFilenamesPboardType` → 카톡을 잠깐 앞으로, 그 창 AXRaise, 입력칸(`메시지 입력`) 초점 → 메뉴 「편집 → 붙여넣기」 AXPress → 확인 시트 「N개 전송」 → (사진 여러 장이면 「묶어보내기」 안내 시트 「확인」) → 쓰던 앱을 다시 앞으로 → 클립보드 되돌림. 성공은 DB의 새 행 type으로만 판정한다(사진 2, 파일 18, 여러 장 묶음 27).
 - **카톡이 맨 앞 앱일 때만** 붙여넣기가 먹는다(뒤에 있으면 아무 일도 안 한다 — 창 AXRaise·AXMain·AXFocused로도, ⌘V를 카톡 PID에만 보내도 안 됨, 2026-11-18 다시 확인). 그래서 몇 초 앞으로 띄우고, 끝나면 원래 맨 앞 앱(PID로 비교)과 원래 클립보드(모든 항목·종류)를 되돌린다. 출력 JSON의 `clipRestored`·`clipTextSame`으로 확인한다.
 - 두 길 모두 `~/Downloads` 아래 파일만 쓴다(붙여넣기는 외장 디스크 경로를 「존재하지 않는 항목」으로 본다). 그래서 `kakao-send.py`가 다른 곳의 파일을 **같은 이름으로 `~/Downloads`에 잠깐 복사**하고 끝나면 지운다. 이름을 바꾸지 않는 것은 받는 사람에게 파일 이름이 그대로 보이기 때문이다. `NOT_IN_DB`면 복사본을 남겨 두고 경로를 알려 준다.
+- **함정 — 열기 시트에 떴던 이름의 파일을 지웠다가 같은 이름으로 다시 만들면, 다음 시트에서 그 파일만 비활성이다(2026-12-22 실측, 목록 보기).** 계층 보기에서는 재현되지 않았다(시험 횟수는 적다). 같은 사진으로 다시 시도하면 `~/Downloads` 복사본이 바로 이 경우라 `NOT_ALL_SELECTED`로 계속 막혔다. PNG·JPG, `com.apple.quarantine`, 카톡 앞·뒤, Spotlight 색인과 상관없고, 30초를 기다리거나 시트를 연 채 15초를 둬도 풀리지 않는다. 시트를 닫고 다시 열면 풀린다. 그래서 `kakao-attach-ui.js`는 고르지 못하면 「열기」를 누르기 전에 닫고 한 번만 다시 연다(출력 `reopened`). `--paste`는 이 영향을 받지 않는다.
+- **기본과 예비.** 기본은 「파일전송」 길이다(카톡을 앞으로 안 띄우고 클립보드를 안 쓴다). `FILE_DISABLED`·`NOT_ALL_SELECTED`·`NO_FILE_VIEW`·`FILE_NOT_IN_LIST`·`NO_OPEN_PANEL`처럼 보내기 전에 멈춘 때만 `--paste`로 한 번 더 한다. `NOT_IN_DB`나 불분명한 결과 뒤에는 쓰지 않고 DB부터 본다. `--attach` 여러 개를 하나씩 보내다 멈추면 끝 줄이 `…_AFTER_<이미 보낸 개수>`다 — 남은 것만 보낸다.
+- **사용자 조작과 겹쳐도 실패한다(2026-12-22 시스템 로그).** 사용자가 치던 키가 열기 시트로 들어간 0.02초 뒤 시트가 닫히고 `NO_FILE_VIEW`가 났다. `--paste` 때는 치던 글쇠가 카톡으로 들어가고 `NO_CONFIRM_SHEET`가 났다.
+- 그래서 두 길 모두 시작 전에 손을 뗄 때까지 기다린다: 입력이 `KAKAO_QUIET_SEC`(기본 3초) 동안 없어야 하고 카톡이 맨 앞이면 3배다. `KAKAO_MAX_WAIT`(기본 60초)를 넘으면 `USER_BUSY`. 시작한 뒤에는 키 누름·클릭·스크롤이 오면 취소하고 `USER_INPUT`(마우스 움직임만으로는 멈추지 않는다). 키 내용은 읽지 않는다. 자동으로 다시 보내지 않는다. 글·답장·멘션·창 열기에는 아직 없다.
 - `--paste`에서는 같은 종류(`--photo`끼리, `--attach`끼리)가 이어지면 한 번에 붙인다. 기본 길은 이어진 `--photo`만 한 번에 고르고 `--attach`는 하나씩 보낸다.
 - `파일전송`·`다운로드`·`열기`·`편집`·`붙여넣기`(또는 `Paste`)·`메시지 입력`·`취소`·`N개 전송`·`확인`은 한국어 UI에서 확인한 이름이다.
 
