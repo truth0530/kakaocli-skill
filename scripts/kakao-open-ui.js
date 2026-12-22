@@ -30,6 +30,28 @@
 // 출력: 한 줄 JSON {ok, step, front0, front1, ...}
 ObjC.import('Foundation');
 ObjC.import('CoreGraphics');
+// 줄·말풍선 읽기는 AX C API로 한다. System Events는 줄마다 왕복이 있어 수천 줄 목록에서 초 단위로 걸린다(2,606줄 선택 확인 2초 → 0.01초 안).
+ObjC.import('ApplicationServices');
+function axGet(el, attr) { const r = Ref(); return $.AXUIElementCopyAttributeValue(el, $(attr), r) === 0 ? r[0] : null; }
+function axArr(el, attr) {
+  const v = axGet(el, attr);
+  if (!v) return [];
+  const a = ObjC.castRefToObject(v);
+  const out = [];
+  for (let i = 0; i < Number(a.count); i++) out.push(a.objectAtIndex(i));
+  return out;
+}
+function axStr(el, attr) { const v = axGet(el, attr); if (!v) return null; try { const s = ObjC.unwrap(ObjC.castRefToObject(v)); return s === undefined || s === null ? null : String(s); } catch (e) { return null; } }
+function axList(pid) {
+  const main = axArr($.AXUIElementCreateApplication(pid), 'AXWindows').find((w) => axStr(w, 'AXTitle') === '카카오톡');
+  const sa = main && axArr(main, 'AXChildren').find((k) => axStr(k, 'AXRole') === 'AXScrollArea');
+  return sa ? axArr(sa, 'AXChildren').find((k) => ['AXTable', 'AXOutline'].indexOf(axStr(k, 'AXRole')) >= 0) : null;
+}
+// 줄 첫 칸의 글자칸들(방 이름·인원·시각). System Events의 uiElements[0].staticTexts.value()와 같은 값이다.
+function axRowTexts(row) {
+  const cell = axArr(row, 'AXChildren')[0];
+  return cell ? axArr(cell, 'AXChildren').filter((k) => axStr(k, 'AXRole') === 'AXStaticText').map((k) => axStr(k, 'AXValue') || '') : [];
+}
 
 function kakaoProcess(se) {
   const env = $.NSProcessInfo.processInfo.environment;
@@ -82,8 +104,8 @@ function waitFor(fn, tries, step) {
 // 본창이 주 창이며 초점이 본창 목록에 있는 것을 확인한 뒤에만 보낸다. 하나라도 아니면 키를 보내지 않고 그 이유를 돌려준다.
 function rowReturnOpen(se, p, main, list, row, title) {
   const nfc = (s) => String(s).normalize('NFC');
-  // 선택된 줄 전체(줄을 다 훑어 고르라 수백 줄에 0.4초쯤) — 키를 보내기 직전에 한 번만 본다. 표의 AXSelectedRows는 JXA로 안 읽힌다.
-  const picked = () => { try { return list.rows.whose({ selected: true })().map((r) => { try { return nfc(r.uiElements[0].staticTexts[0].value()); } catch (e) { return ''; } }); } catch (e) { return []; } };
+  // 선택된 줄 전체 — 키를 보내기 직전에 본다. 표의 AXSelectedRows는 System Events로 안 읽혀 AX C API로 읽는다.
+  const picked = () => { const l = axList(p.unixId()); return l ? axArr(l, 'AXSelectedRows').map((r) => nfc(axRowTexts(r)[0] || '')) : []; };
   const only = () => { const s = picked(); return s.length === 1 && sameRowName(s[0], title); };
   try { row.selected = true; } catch (e) { return { step: 'NO_SELECT' }; }
   if (!waitFor(() => { try { return row.selected() === true; } catch (e) { return false; } }, 10, 0.1)) return { step: 'SELECT_NOT_CONFIRMED' };
@@ -170,10 +192,12 @@ function run(argv) {
   const out = { ok: false, step: '', title, front0: frontName(se), ms: {} };
   const lap = (k) => { out.ms[k] = Date.now() - t0; }; // 단계별 누적 시간(ms)
   let restoreList = null; // 목록 쪽을 바꿨으면 처음 쪽으로 되돌리는 함수
+  let restoreSearch = null; // 검색칸을 비웠으면 그 글자를 되돌리는 함수
   let app = null; // 본창을 건드리기 시작한 뒤의 카톡 프로세스 — 끝날 때 창 순서를 되돌릴지 본다
   const done = (o) => {
     Object.assign(out, o);
     if (restoreList) { const r = restoreList; restoreList = null; try { out.listRestored = r(); } catch (e) { out.listRestored = false; } }
+    if (restoreSearch) { const r = restoreSearch; restoreSearch = null; try { out.searchRestored = r(); } catch (e) { out.searchRestored = false; } }
     if (app) { const raised = restoreFront(se, app); app = null; if (raised !== null) out.frontRaised = raised; }
     out.front1 = frontName(se);
     lap('end');
@@ -230,6 +254,38 @@ function run(argv) {
     if (!main) return done({ step: 'NO_CHAT_TAB' });
     lap('tab');
 
+    // 본창 검색칸에 글자가 남아 있으면 목록이 걸러져 방을 못 찾는다(줄 수 0~수십). 「취소」 단추로 비우고, 끝날 때 그 글자를 되돌린다.
+    // 카톡이 맨 앞이면 사용자가 지금 찾는 중일 수 있어 건드리지 않는다.
+    phase = 'search';
+    const axMain = axArr($.AXUIElementCreateApplication(p.unixId()), 'AXWindows').find((w) => axStr(w, 'AXTitle') === '카카오톡');
+    const searchField = () => axMain && axArr(axMain, 'AXChildren').find((k) => axStr(k, 'AXRole') === 'AXTextField');
+    const searchButton = () => axArr(axMain, 'AXChildren').find((k) => axStr(k, 'AXRole') === 'AXButton' && axStr(k, 'AXDescription') === '검색');
+    const field = searchField();
+    const typed = field ? axStr(field, 'AXValue') || '' : '';
+    if (typed) {
+      let front = 0;
+      try { front = se.processes.whose({ frontmost: true })()[0].unixId(); } catch (e) {}
+      if (front === p.unixId()) return done({ step: 'SEARCH_FILTERED' });
+      out.searchCleared = true;
+      restoreSearch = () => {
+        if (!searchField()) { $.AXUIElementPerformAction(searchButton(), $('AXPress')); waitFor(searchField, 20, 0.05); }
+        $.AXUIElementSetAttributeValue(searchField(), $('AXValue'), $(typed));
+        return axStr(searchField(), 'AXValue') === typed;
+      };
+      // 글자만 비우면 목록이 걸러진 채 남을 때가 있다(2026-12-22 실측 4번 중 3번) — 비우고 검색칸을 아예 닫는다
+      const cancel = axArr(field, 'AXChildren').find((k) => axStr(k, 'AXDescription') === '취소');
+      if (cancel) $.AXUIElementPerformAction(cancel, $('AXPress'));
+      if (!waitFor(() => !(axStr(field, 'AXValue') || ''), 20, 0.05)) return done({ step: 'SEARCH_FILTERED' });
+      delay(0.2);
+      $.AXUIElementPerformAction(searchButton(), $('AXPress'));
+      if (!waitFor(() => !searchField(), 20, 0.05)) return done({ step: 'SEARCH_FILTERED' });
+      delay(0.8); // 닫힌 뒤 약 0.6초 동안은 걸러진 목록이 그대로다
+      const rowsNow = () => { const l = axList(p.unixId()); const v = l && axGet(l, 'AXRows'); return v ? Number(ObjC.castRefToObject(v).count) : 0; };
+      let prevRows = -1;
+      waitFor(() => { const c = rowsNow(); const ok = c > 0 && c === prevRows; prevRows = c; return ok; }, 10, 0.2);
+      lap('search');
+    }
+
     phase = 'rows';
     const list = main.scrollAreas[0].uiElements[0];
     let texts = [];
@@ -246,8 +302,9 @@ function run(argv) {
     // 짐작은 여럿일 수 있다(목록 정렬이 「안 읽은 방 먼저」인지 「최근 순」인지는 DB 설정 표에 값이 없어 둘 다 넘겨받는다) — 각 짐작에서 같은 거리씩 번갈아 넓힌다.
     const NEAR = 20, NEAR_MORE = 2;
     const findNear = (guesses) => {
-      let n = 0;
-      try { n = list.rows.length; } catch (e) { return null; }
+      const axl = axList(p.unixId());
+      const rows = axl ? axArr(axl, 'AXRows') : [];
+      const n = rows.length;
       if (!n) return null;
       rowCount = n;
       const gs = guesses.map((g) => Math.min(n - 1, Math.max(0, g)));
@@ -256,8 +313,7 @@ function run(argv) {
       const match = (i) => {
         if (i < 0 || i >= n || seen[i]) return false;
         seen[i] = true;
-        let t = null;
-        try { t = list.rows[i].uiElements[0].staticTexts.value(); } catch (e) { t = null; }
+        const t = axRowTexts(rows[i]);
         read++;
         return !!t && !!t.length && sameRowName(t[0], title) && (!hint || hinted(i, t));
       };

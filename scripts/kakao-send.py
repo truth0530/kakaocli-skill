@@ -51,6 +51,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import filecmp
 import json
 import os
@@ -69,6 +70,7 @@ import kakao_db  # noqa: E402
 
 DOWNLOADS = os.path.expanduser('~/Downloads')
 TYPES = {'photo': (2, 27), 'attach': (18,)}
+MAX_TEXT = 3999  # 카톡은 이보다 긴 글을 잘라 보낸다(2026-12-21: 4,141자 → 3,999자)
 PENDING = 9223372036854775807  # 보내는 중인 글의 임시 logId(INT64 최대) — 확인할 때 뺀다
 # 넣기가 실패한 뒤 입력칸에 우리 글이 남을 수 있고, 실제로는 나갔을 수도 있는 단계 — 지우고 입력칸 0자를 확인한 뒤 DB를 본다
 DIRTY_STEPS = ('VALUE_MISMATCH', 'LOST_AFTER_SET', 'AX_ERROR', 'UI_ERROR', 'NO_SEND_BUTTON', 'UI_TIMEOUT')
@@ -100,8 +102,48 @@ def osa(script: str, *args: str, timeout: float = 90) -> dict[str, object]:
         return {'ok': False, 'step': 'UI_ERROR', 'stderr': r.stderr[:200]}
 
 
-def ui(title: str, path: str, mode: str) -> dict[str, object]:
-    return osa('kakao-send-ui.js', title, path, mode)
+def ui(title: str, path: str, mode: str, recent: str = '') -> dict[str, object]:
+    return osa('kakao-send-ui.js', title, path, mode, *([recent] if recent else []))
+
+
+def too_long(text: str) -> int:
+    """카톡이 자르는 길이(3,999자)를 넘는 글자 수. 넘지 않으면 0."""
+    return max(0, len(text.rstrip('\n').encode('utf-16-le')) // 2 - MAX_TEXT)
+
+
+@contextlib.contextmanager
+def recent_texts(a: argparse.Namespace, key: str):
+    """그 방 DB의 최근 글(최근 것부터 최대 8개)을 임시 파일로 넘긴다. 창이 정말 그 방인지 보내기 전에 맞춰 보는 데 쓴다.
+
+    DB를 못 읽거나 최근 글에 글자 글이 없으면 ''(맞춰 볼 것이 없음).
+    """
+    key = key or kakao_db.env_val('KAKAO_DB_KEY') or ''
+    texts: list[str] = []
+    if key and a.chat_id is not None:
+        try:
+            rows = kakao_db.q(key, f"SELECT type, coalesce(message,'') FROM NTChatMessage WHERE chatId={a.chat_id} "
+                                   f"AND logId<{PENDING} ORDER BY logId DESC LIMIT 12")
+            texts = [str(m) for t, m in rows if int(t) in (1, 26) and str(m).strip()][:8]
+        except RuntimeError:
+            texts = []
+    if not texts:
+        yield ''
+        return
+    with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False, encoding='utf-8') as f:
+        json.dump(texts, f, ensure_ascii=False)
+    try:
+        yield f.name
+    finally:
+        os.remove(f.name)
+
+
+def check_room(a: argparse.Namespace, key: str) -> str | None:
+    """사진·파일·답장·멘션을 건드리기 전에 창이 하나이고 그 방이 맞는지 본다. 아니면 멈출 이유."""
+    with recent_texts(a, key) as recent:
+        lines: list[str] = []
+        res = with_window(a, lambda: ui(a.window, '', 'check', recent), lines)
+    print('\n'.join(lines + [json.dumps(res, ensure_ascii=False)]))
+    return None if res.get('ok') else str(res.get('step'))
 
 
 def list_place(a: argparse.Namespace) -> tuple[str, str, bool]:
@@ -277,6 +319,17 @@ def main() -> int:
             print(f'FAIL KEY {e}')
             return 1
 
+    for kind, p in a.items:
+        over = too_long(open(p, encoding='utf-8').read()) if kind == 'text' else 0
+        if over:
+            print(f'FAIL TOO_LONG {p} — {MAX_TEXT}자를 {over}자 넘는다. 카톡이 뒤를 자르므로 나눠서 보낸다')
+            return 1
+    if special or any(kind != 'text' for kind, _ in a.items):
+        why = check_room(a, key)
+        if why:
+            print(f'FAIL {why}')
+            return 1
+
     if special:
         text = open(a.items[0][1], encoding='utf-8').read()
         if a.reply_to:
@@ -313,7 +366,8 @@ def send_text(a: argparse.Namespace, _kind: str, p: str, key: str, me: int) -> t
     path = os.path.abspath(p)
     lines: list[str] = []
     if a.dry_run:
-        res = with_window(a, lambda: ui(a.window, path, 'set'), lines)
+        with recent_texts(a, key) as recent:
+            res = with_window(a, lambda: ui(a.window, path, 'set', recent), lines)
         print('\n'.join(lines + [json.dumps(res, ensure_ascii=False)]))
         if not res.get('ok'):
             # BOX_NOT_EMPTY 등: 우리가 넣은 글이 아니므로 지우지 않는다
@@ -328,7 +382,8 @@ def send_text(a: argparse.Namespace, _kind: str, p: str, key: str, me: int) -> t
 
     start = int(time.time()) - 2
     before = max_log(a, key)
-    res = with_window(a, lambda: ui(a.window, path, 'send'), lines)
+    with recent_texts(a, key) as recent:
+        res = with_window(a, lambda: ui(a.window, path, 'send', recent), lines)
     print('\n'.join(lines + [json.dumps(res, ensure_ascii=False)]))
     if not res.get('ok'):
         if res.get('step') not in DIRTY_STEPS:

@@ -11,7 +11,7 @@ import subprocess
 import unittest
 
 SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'scripts')
-UI = ['kakao-attach-ui.js', 'kakao-clip-ui.js', 'kakao-mention-ui.js', 'kakao-reply-ui.js', 'kakao-open-ui.js']
+UI = ['kakao-send-ui.js', 'kakao-attach-ui.js', 'kakao-clip-ui.js', 'kakao-mention-ui.js', 'kakao-reply-ui.js', 'kakao-open-ui.js']
 
 
 def read(name):
