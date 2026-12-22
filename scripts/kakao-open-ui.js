@@ -1,6 +1,6 @@
 // 카카오톡 본창 채팅 목록에서 닫힌 채팅 창을 연다. 마우스·클립보드를 쓰지 않고 카톡을 앞으로 띄우지 않는다
 // (System Events 접근성 + Return 키 하나를 카톡 PID에만).
-// 사용: osascript -l JavaScript kakao-open-ui.js <창 제목> <find|open> [hint] [via] [side] [near]
+// 사용: osascript -l JavaScript kakao-open-ui.js <창 제목> <find|open> [hint] [via] [side] [near] [scan]
 //  find : 목록에서 그 방 줄을 찾기까지만 한다(메뉴를 열지 않는다)
 //  open : 창을 연다. 그 제목의 창이 이미 있으면 아무것도 누르지 않고 ALREADY_OPEN
 //  hint : 같은 이름의 방 줄이 여럿일 때, 줄의 미리보기 글이나 줄 배지 설명에 든 말로 하나를 고른다.
@@ -9,8 +9,9 @@
 //  via  : 오픈프로필로 온 1:1 대화. 본창 줄 이름은 내 오픈프로필 이름(via)이고, 그 줄의 「채팅방 열기」는 대화 창이 아니라
 //         제목 없는 「오픈프로필 대화 목록」 창을 연다. 진짜 대화 창 제목은 상대 이름(<창 제목>)이라 목록 창의 상대 줄을 한 번 더 연다.
 //  side : 「오픈채팅 목록 분리」가 켜져 있을 때 그 방이 있는 쪽(open|chat). 주면 그쪽부터 찾는다(kakao-send.py가 DB linkId로 정해 넘긴다).
-//  near : 그 방이 그쪽 목록에서 몇 번째 줄쉼인지(0부터, 쉼표로 여럿). 주면 그 근처 줄만 읽어 찾고, 못 찾으면 예전처럼 목록을 다 읽는다
+//  near : 그 방이 그쪽 목록에서 몇 번째 줄쉼인지(0부터, 쉼표로 여럿). 주면 그 근처 줄만 읽어 찾고, 못 찾으면 NEAR_MISS로 멈춘다
 //         (kakao-send.py가 DB 순서로 세어 넘긴다 — 목록을 다 읽으면 655줄에 약 80초, 근처만 읽으면 1초 안팎).
+//  scan : 'full'이면 near 근처에 없을 때 예전처럼 목록을 다 읽는다(kakao-send.py --full-scan)
 // 대상 앱: 환경변수 KAKAO_BUNDLE_ID(기본 com.kakao.KakaoTalkMac), KAKAO_PID(있으면 그 PID 하나만, 번들 ID가 다르면 멈춤).
 // 순서(실측): 메뉴 「창 → 채팅」 AXPress(본창을 채팅 탭으로) → 본창 목록에서 첫 글자칸이 창 제목과 같은 줄을 찾는다
 //   → 카톡 설정 「오픈채팅 목록 분리」(DB NTSetting `openchatlist_issperated`)가 켜져 있으면 채팅 탭에 「채팅」·「오픈채팅」 단추가 있고
@@ -29,6 +30,28 @@
 // 출력: 한 줄 JSON {ok, step, front0, front1, ...}
 ObjC.import('Foundation');
 ObjC.import('CoreGraphics');
+// 줄·말풍선 읽기는 AX C API로 한다. System Events는 줄마다 왕복이 있어 수천 줄 목록에서 초 단위로 걸린다(2,606줄 선택 확인 2초 → 0.01초 안).
+ObjC.import('ApplicationServices');
+function axGet(el, attr) { const r = Ref(); return $.AXUIElementCopyAttributeValue(el, $(attr), r) === 0 ? r[0] : null; }
+function axArr(el, attr) {
+  const v = axGet(el, attr);
+  if (!v) return [];
+  const a = ObjC.castRefToObject(v);
+  const out = [];
+  for (let i = 0; i < Number(a.count); i++) out.push(a.objectAtIndex(i));
+  return out;
+}
+function axStr(el, attr) { const v = axGet(el, attr); if (!v) return null; try { const s = ObjC.unwrap(ObjC.castRefToObject(v)); return s === undefined || s === null ? null : String(s); } catch (e) { return null; } }
+function axList(pid) {
+  const main = axArr($.AXUIElementCreateApplication(pid), 'AXWindows').find((w) => axStr(w, 'AXTitle') === '카카오톡');
+  const sa = main && axArr(main, 'AXChildren').find((k) => axStr(k, 'AXRole') === 'AXScrollArea');
+  return sa ? axArr(sa, 'AXChildren').find((k) => ['AXTable', 'AXOutline'].indexOf(axStr(k, 'AXRole')) >= 0) : null;
+}
+// 줄 첫 칸의 글자칸들(방 이름·인원·시각). System Events의 uiElements[0].staticTexts.value()와 같은 값이다.
+function axRowTexts(row) {
+  const cell = axArr(row, 'AXChildren')[0];
+  return cell ? axArr(cell, 'AXChildren').filter((k) => axStr(k, 'AXRole') === 'AXStaticText').map((k) => axStr(k, 'AXValue') || '') : [];
+}
 
 function kakaoProcess(se) {
   const env = $.NSProcessInfo.processInfo.environment;
@@ -51,9 +74,20 @@ function kakaoProcess(se) {
 // 본창 목록 줄 이름이 창 제목인지. 카톡 26.10.0부터 줄 첫 글자칸에 방 종류가 붙는다(「오픈채팅, <방 이름>」·「나와의 채팅, <내 이름>」,
 // 2026-11-25 복제본 카톡 26.8.0 → 26.10.0 뒤 실측). 26.8.0까지는 방 이름만 있었다. 확인한 종류 말만 떼고 비교한다.
 const ROW_KIND = ['오픈채팅', '나와의 채팅'];
+// 이름 없는 단체방 제목은 멤버 이름을 쉼표로 이은 것인데, 카톡 목록·창과 아카이브(DB)의 멤버 순서가 다를 수 있다
+// (2026-12-04 실측: 아카이브 「가, 나, 다」, 목록 「다, 나, 가」). DB에는 그 순서 정보가 없어, 쉼표가 있는 이름끼리는
+// 멤버 묶음을 정렬해 비교한다. 같은 사람들로 된 창이 둘 이상이면 창을 고르지 않고 멈춘다(AMBIGUOUS_WINDOWS).
+function memberKey(s) { return String(s).normalize('NFC').split(',').map((x) => x.trim()).filter(Boolean).sort().join('\u0000'); }
+function sameTitle(a, b) {
+  const x = String(a).normalize('NFC'), y = String(b).normalize('NFC');
+  return x === y || (x.indexOf(',') >= 0 && y.indexOf(',') >= 0 && memberKey(x) === memberKey(y));
+}
 function sameRowName(t, title) {
   const a = String(t).normalize('NFC'), b = String(title).normalize('NFC');
-  return a === b || ROW_KIND.some((k) => a === k + ', ' + b);
+  if (a === b) return true;
+  const kind = ROW_KIND.find((k) => a.indexOf(k + ', ') === 0);
+  // 종류 말이 붙은 줄은 그 말을 뗀 나머지만 비교한다(종류 말이 멤버 이름처럼 섞여 들어가지 않게).
+  return kind ? sameTitle(a.slice(kind.length + 2), b) : sameTitle(a, b);
 }
 
 function frontName(se) {
@@ -70,8 +104,8 @@ function waitFor(fn, tries, step) {
 // 본창이 주 창이며 초점이 본창 목록에 있는 것을 확인한 뒤에만 보낸다. 하나라도 아니면 키를 보내지 않고 그 이유를 돌려준다.
 function rowReturnOpen(se, p, main, list, row, title) {
   const nfc = (s) => String(s).normalize('NFC');
-  // 선택된 줄 전체(줄을 다 훑어 고르라 수백 줄에 0.4초쯤) — 키를 보내기 직전에 한 번만 본다. 표의 AXSelectedRows는 JXA로 안 읽힌다.
-  const picked = () => { try { return list.rows.whose({ selected: true })().map((r) => { try { return nfc(r.uiElements[0].staticTexts[0].value()); } catch (e) { return ''; } }); } catch (e) { return []; } };
+  // 선택된 줄 전체 — 키를 보내기 직전에 본다. 표의 AXSelectedRows는 System Events로 안 읽혀 AX C API로 읽는다.
+  const picked = () => { const l = axList(p.unixId()); return l ? axArr(l, 'AXSelectedRows').map((r) => nfc(axRowTexts(r)[0] || '')) : []; };
   const only = () => { const s = picked(); return s.length === 1 && sameRowName(s[0], title); };
   try { row.selected = true; } catch (e) { return { step: 'NO_SELECT' }; }
   if (!waitFor(() => { try { return row.selected() === true; } catch (e) { return false; } }, 10, 0.1)) return { step: 'SELECT_NOT_CONFIRMED' };
@@ -141,7 +175,7 @@ function profileRows(p, title) {
       try {
         const c = r.uiElements[0];
         const t = c.staticTexts.value();
-        if (t.length && String(t[0]).normalize('NFC') === title.normalize('NFC')) hits.push({ c, texts: t.slice(0, 3).map((s) => String(s).slice(0, 30)) });
+        if (t.length && sameTitle(t[0], title)) hits.push({ c, texts: t.slice(0, 3).map((s) => String(s).slice(0, 30)) });
       } catch (e) {}
     }
   }
@@ -149,17 +183,21 @@ function profileRows(p, title) {
 }
 
 function run(argv) {
-  const [title, mode, hint, via, side, nearArg] = argv;
+  const [title, mode, hint, via, side, nearArg, scanArg] = argv;
+  // 짐작한 줄 번호 근처에 그 방이 없으면 기본은 바로 멈춘다(NEAR_MISS). 목록 전체 읽기(2,591줄에 240초를 넘김)는 scanArg 'full'일 때만.
+  const fullScan = scanArg === 'full';
   const nearRows = /^\d+(,\d+)*$/.test(nearArg || '') ? nearArg.split(',').map(Number) : [];
   const se = Application('System Events');
   const t0 = Date.now();
   const out = { ok: false, step: '', title, front0: frontName(se), ms: {} };
   const lap = (k) => { out.ms[k] = Date.now() - t0; }; // 단계별 누적 시간(ms)
   let restoreList = null; // 목록 쪽을 바꿨으면 처음 쪽으로 되돌리는 함수
+  let restoreSearch = null; // 검색칸을 비웠으면 그 글자를 되돌리는 함수
   let app = null; // 본창을 건드리기 시작한 뒤의 카톡 프로세스 — 끝날 때 창 순서를 되돌릴지 본다
   const done = (o) => {
     Object.assign(out, o);
     if (restoreList) { const r = restoreList; restoreList = null; try { out.listRestored = r(); } catch (e) { out.listRestored = false; } }
+    if (restoreSearch) { const r = restoreSearch; restoreSearch = null; try { out.searchRestored = r(); } catch (e) { out.searchRestored = false; } }
     if (app) { const raised = restoreFront(se, app); app = null; if (raised !== null) out.frontRaised = raised; }
     out.front1 = frontName(se);
     lap('end');
@@ -175,7 +213,7 @@ function run(argv) {
     const p = k.p;
     const names = () => { try { return p.windows.name(); } catch (e) { return []; } };
     const nfc = (s) => String(s).normalize('NFC');
-    const count = (t) => names().filter((n) => nfc(n) === nfc(t)).length;
+    const count = (t) => names().filter((n) => sameTitle(n, t)).length;
     const same = count(title);
     if (same > 1) return done({ step: 'AMBIGUOUS_WINDOWS', count: same });
     if (same === 1) return done({ ok: true, step: 'ALREADY_OPEN' });
@@ -216,6 +254,38 @@ function run(argv) {
     if (!main) return done({ step: 'NO_CHAT_TAB' });
     lap('tab');
 
+    // 본창 검색칸에 글자가 남아 있으면 목록이 걸러져 방을 못 찾는다(줄 수 0~수십). 「취소」 단추로 비우고, 끝날 때 그 글자를 되돌린다.
+    // 카톡이 맨 앞이면 사용자가 지금 찾는 중일 수 있어 건드리지 않는다.
+    phase = 'search';
+    const axMain = axArr($.AXUIElementCreateApplication(p.unixId()), 'AXWindows').find((w) => axStr(w, 'AXTitle') === '카카오톡');
+    const searchField = () => axMain && axArr(axMain, 'AXChildren').find((k) => axStr(k, 'AXRole') === 'AXTextField');
+    const searchButton = () => axArr(axMain, 'AXChildren').find((k) => axStr(k, 'AXRole') === 'AXButton' && axStr(k, 'AXDescription') === '검색');
+    const field = searchField();
+    const typed = field ? axStr(field, 'AXValue') || '' : '';
+    if (typed) {
+      let front = 0;
+      try { front = se.processes.whose({ frontmost: true })()[0].unixId(); } catch (e) {}
+      if (front === p.unixId()) return done({ step: 'SEARCH_FILTERED' });
+      out.searchCleared = true;
+      restoreSearch = () => {
+        if (!searchField()) { $.AXUIElementPerformAction(searchButton(), $('AXPress')); waitFor(searchField, 20, 0.05); }
+        $.AXUIElementSetAttributeValue(searchField(), $('AXValue'), $(typed));
+        return axStr(searchField(), 'AXValue') === typed;
+      };
+      // 글자만 비우면 목록이 걸러진 채 남을 때가 있다(2026-12-22 실측 4번 중 3번) — 비우고 검색칸을 아예 닫는다
+      const cancel = axArr(field, 'AXChildren').find((k) => axStr(k, 'AXDescription') === '취소');
+      if (cancel) $.AXUIElementPerformAction(cancel, $('AXPress'));
+      if (!waitFor(() => !(axStr(field, 'AXValue') || ''), 20, 0.05)) return done({ step: 'SEARCH_FILTERED' });
+      delay(0.2);
+      $.AXUIElementPerformAction(searchButton(), $('AXPress'));
+      if (!waitFor(() => !searchField(), 20, 0.05)) return done({ step: 'SEARCH_FILTERED' });
+      delay(0.8); // 닫힌 뒤 약 0.6초 동안은 걸러진 목록이 그대로다
+      const rowsNow = () => { const l = axList(p.unixId()); const v = l && axGet(l, 'AXRows'); return v ? Number(ObjC.castRefToObject(v).count) : 0; };
+      let prevRows = -1;
+      waitFor(() => { const c = rowsNow(); const ok = c > 0 && c === prevRows; prevRows = c; return ok; }, 10, 0.2);
+      lap('search');
+    }
+
     phase = 'rows';
     const list = main.scrollAreas[0].uiElements[0];
     let texts = [];
@@ -232,8 +302,9 @@ function run(argv) {
     // 짐작은 여럿일 수 있다(목록 정렬이 「안 읽은 방 먼저」인지 「최근 순」인지는 DB 설정 표에 값이 없어 둘 다 넘겨받는다) — 각 짐작에서 같은 거리씩 번갈아 넓힌다.
     const NEAR = 20, NEAR_MORE = 2;
     const findNear = (guesses) => {
-      let n = 0;
-      try { n = list.rows.length; } catch (e) { return null; }
+      const axl = axList(p.unixId());
+      const rows = axl ? axArr(axl, 'AXRows') : [];
+      const n = rows.length;
       if (!n) return null;
       rowCount = n;
       const gs = guesses.map((g) => Math.min(n - 1, Math.max(0, g)));
@@ -242,8 +313,7 @@ function run(argv) {
       const match = (i) => {
         if (i < 0 || i >= n || seen[i]) return false;
         seen[i] = true;
-        let t = null;
-        try { t = list.rows[i].uiElements[0].staticTexts.value(); } catch (e) { t = null; }
+        const t = axRowTexts(rows[i]);
         read++;
         return !!t && !!t.length && sameRowName(t[0], title) && (!hint || hinted(i, t));
       };
@@ -298,7 +368,10 @@ function run(argv) {
         phase = 'rows';
       }
       // 짐작한 줄 번호는 그 방이 있는 쪽 목록 기준이다(분리가 꺼져 있으면 한 목록 기준)
-      if (nearRows.length && (!s || s === side)) found = findNear(nearRows);
+      if (nearRows.length && (!s || s === side)) {
+        found = findNear(nearRows);
+        if (!found && !fullScan) { out.rowCount = rowCount; lap('find'); return done({ step: 'NEAR_MISS' }); }
+      }
       if (found) { if (hint) out.hint = hint; break; }
       found = findRows();
       rowCount = texts.length;

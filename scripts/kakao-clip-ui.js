@@ -11,6 +11,14 @@
 // 대상 앱: 환경변수 KAKAO_BUNDLE_ID(기본 com.kakao.KakaoTalkMac), KAKAO_PID(있으면 그 PID 하나만, 번들 ID가 다르면 멈춤).
 ObjC.import('AppKit');
 
+// 이름 없는 단체방 제목은 멤버 이름을 쉼표로 이은 것인데, 카톡 목록·창과 아카이브(DB)의 멤버 순서가 다를 수 있다
+// (2026-12-04 실측: 아카이브 「가, 나, 다」, 목록 「다, 나, 가」). DB에는 그 순서 정보가 없어, 쉼표가 있는 이름끼리는
+// 멤버 묶음을 정렬해 비교한다. 같은 사람들로 된 창이 둘 이상이면 창을 고르지 않고 멈춘다(AMBIGUOUS_WINDOWS).
+function memberKey(s) { return String(s).normalize('NFC').split(',').map((x) => x.trim()).filter(Boolean).sort().join('\u0000'); }
+function sameTitle(a, b) {
+  const x = String(a).normalize('NFC'), y = String(b).normalize('NFC');
+  return x === y || (x.indexOf(',') >= 0 && y.indexOf(',') >= 0 && memberKey(x) === memberKey(y));
+}
 function kakaoProcess(se) {
   const env = $.NSProcessInfo.processInfo.environment;
   const get = (k) => { const v = env.objectForKey(k); return v.isNil() ? '' : ObjC.unwrap(v); };
@@ -29,6 +37,29 @@ function kakaoProcess(se) {
   return { p: ps[0] };
 }
 
+
+// 사용자 조작과 겹치지 않게(2026-12-22): 시스템 로그로 보니 사용자가 친 키가 열기 시트로 들어가 0.02초 뒤 시트가 닫혔다(NO_FILE_VIEW).
+// 붙여넣기 길에서는 사용자가 치던 글쇠가 카톡으로 들어갔다. 그래서 손을 뗄 때까지 기다렸다 시작하고, 도중에 입력이 오면 멈춘다.
+// KAKAO_QUIET_SEC(기본 3): 입력이 이만큼 없어야 시작한다. 카톡이 맨 앞이면 3배. KAKAO_MAX_WAIT(기본 60): 넘으면 USER_BUSY.
+// 입력은 진짜 키보드·마우스(HID)만 센다 — 접근성 누르기는 세지 않는다. 키 내용은 읽지 않는다.
+ObjC.import('CoreGraphics');
+function envNum(k, d) { const v = $.NSProcessInfo.processInfo.environment.objectForKey(k); const n = v.isNil() ? NaN : Number(ObjC.unwrap(v)); return n >= 0 ? n : d; }
+function sinceInput(types) { return Math.min(...types.map((t) => Number($.CGEventSourceSecondsSinceLastEventType(1, t)))); }
+const PRESS_TYPES = [1, 3, 25, 10, 22]; // 왼쪽·오른쪽·다른 단추 누름, 키 누름, 스크롤
+const ANY_TYPES = PRESS_TYPES.concat([5, 6, 7, 27, 11, 12]); // 움직임·끌기·키 뗌·보조 키까지
+function waitQuiet(se, p) {
+  const quiet = envNum('KAKAO_QUIET_SEC', 3), max = envNum('KAKAO_MAX_WAIT', 60), t0 = Date.now();
+  for (;;) {
+    let front = false; try { front = p.frontmost(); } catch (e) {}
+    const waited = (Date.now() - t0) / 1000;
+    if (sinceInput(ANY_TYPES) >= (front ? quiet * 3 : quiet)) return { waited };
+    if (waited >= max) return { err: 'USER_BUSY', waited, kakaoFront: front };
+    delay(0.25);
+  }
+}
+let watchFrom = 0; // 시트·창을 건드리기 시작한 때(ms). 0이면 지켜보지 않는다.
+function userTouched() { return watchFrom > 0 && sinceInput(PRESS_TYPES) < (Date.now() - watchFrom) / 1000 - 0.05; }
+function guard() { if (userTouched()) throw new Error('USER_INPUT'); }
 
 function saveBoard(pb) {
   const saved = [];
@@ -81,9 +112,16 @@ function run(argv) {
     p = k.p;
   } catch (e) { return done({ step: 'AX_ERROR', err: String(e).slice(0, 200) }); }
   const hasBox = (x) => { try { return x.scrollAreas().some((sa) => sa.textAreas().some((ta) => { try { return ta.description() === '메시지 입력'; } catch (e) { return false; } })); } catch (e) { return false; } };
-  const w = (() => { try { return p.windows().find((x) => { try { return x.name() === title && hasBox(x); } catch (e) { return false; } }); } catch (e) { return null; } })();
+  const ws = (() => { try { return p.windows().filter((x) => { try { return sameTitle(x.name(), title) && hasBox(x); } catch (e) { return false; } }); } catch (e) { return []; } })();
+  if (ws.length > 1) return done({ step: 'AMBIGUOUS_WINDOWS', count: ws.length });
+  const w = ws[0];
   if (!w) return done({ step: 'WINDOW_NOT_OPEN', title });
   if (w.sheets.length) return done({ step: 'SHEET_ALREADY_OPEN' });
+
+  const q = waitQuiet(se, p);
+  out.waited = Math.round(q.waited * 10) / 10;
+  if (q.err) return done({ step: q.err, kakaoFront: q.kakaoFront });
+  try { if (w.sheets.length) return done({ step: 'SHEET_ALREADY_OPEN' }); } catch (e) { return done({ step: 'WINDOW_NOT_OPEN', title }); }
 
   const pb = $.NSPasteboard.generalPasteboard;
   const savedText = ObjC.unwrap(pb.stringForType($.NSPasteboardTypeString));
@@ -96,21 +134,26 @@ function run(argv) {
 
   const prev = (() => { try { return se.processes.whose({ frontmost: true })()[0]; } catch (e) { return null; } })();
   const want = n + '개 전송';
+  let pasted = false;
   try {
-    p.frontmost = true; delay(0.6);
+    watchFrom = Date.now();
+    p.frontmost = true; delay(0.6); guard();
     try { w.actions.byName('AXRaise').perform(); } catch (e) {}
     delay(0.4);
     try { out.kakaoFront = p.frontmost(); } catch (e) {}
     try { for (const sa of w.scrollAreas()) for (const ta of sa.textAreas()) { try { if (ta.description() === '메시지 입력') ta.focused = true; } catch (e) {} } } catch (e) {}
-    delay(0.3);
+    delay(0.3); guard();
     const edit = p.menuBars[0].menuBarItems().find((m) => { try { return m.name() === '편집'; } catch (e) { return false; } });
     const paste = edit && edit.menus[0].menuItems().find((i) => { try { return /^(Paste|붙여넣기)$/.test(i.name()); } catch (e) { return false; } });
     if (!paste) { out.step = 'NO_PASTE_MENU'; }
     else {
+      guard();
+      pasted = true;
       paste.actions.byName('AXPress').perform();
       let btns = null;
-      for (let i = 0; i < 30 && !btns; i++) { delay(0.25); if (w.sheets.length) { try { btns = w.sheets[0].buttons.name(); } catch (e) {} } }
+      for (let i = 0; i < 30 && !btns; i++) { delay(0.25); guard(); if (w.sheets.length) { try { btns = w.sheets[0].buttons.name(); } catch (e) {} } }
       out.sheetButtons = btns;
+      guard();
       if (!btns) out.step = 'NO_CONFIRM_SHEET';
       else if (mode === 'check' || btns.indexOf(want) < 0) {
         try { w.sheets[0].buttons.byName('취소').actions.byName('AXPress').perform(); } catch (e) {}
@@ -119,6 +162,7 @@ function run(argv) {
         out.ok = btns.indexOf(want) >= 0 && out.sheetClosed;
         out.step = btns.indexOf(want) >= 0 ? 'CHECK_OK' : 'COUNT_MISMATCH';
       } else {
+        watchFrom = 0;
         try { w.sheets[0].buttons.byName(want).actions.byName('AXPress').perform(); } catch (e) { /* 카톡은 AXPress에 오류를 내도 실제로 보낸다 — DB로 확인 */ }
         out.pressed = want;
         for (let i = 0; i < 12; i++) {
@@ -135,7 +179,20 @@ function run(argv) {
         out.ok = true; out.step = 'PRESSED';
       }
     }
-  } catch (e) { out.step = 'AX_ERROR'; out.err = String(e).slice(0, 200); }
+  } catch (e) {
+    if (String(e).indexOf('USER_INPUT') < 0) { out.step = 'AX_ERROR'; out.err = String(e).slice(0, 200); }
+    else {
+      out.step = 'USER_INPUT';
+      // 붙여넣은 뒤라면 시트가 조금 늦게 뜰 수 있다 — 잠깐 보고 「취소」한다. 떴던 시트가 없어졌으면 사용자의 Return으로 나갔을 수도 있다.
+      let closed = false;
+      for (let i = 0; pasted && i < 8 && !closed; i++) {
+        try { if (w.sheets.length) { w.sheets[0].buttons.byName('취소').actions.byName('AXPress').perform(); closed = true; } } catch (x) {}
+        if (!closed) delay(0.25);
+      }
+      out.mayHaveSent = pasted && !closed;
+    }
+  }
+  watchFrom = 0;
   try { if (prev && prev.unixId() !== p.unixId()) prev.frontmost = true; } catch (e) {}
   out.clipRestored = restoreBoard(pb, saved);
   const after = ObjC.unwrap(pb.stringForType($.NSPasteboardTypeString));

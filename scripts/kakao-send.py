@@ -51,6 +51,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import filecmp
 import json
 import os
@@ -69,6 +70,7 @@ import kakao_db  # noqa: E402
 
 DOWNLOADS = os.path.expanduser('~/Downloads')
 TYPES = {'photo': (2, 27), 'attach': (18,)}
+MAX_TEXT = 3999  # 카톡은 이보다 긴 글을 잘라 보낸다(2026-12-21: 4,141자 → 3,999자)
 PENDING = 9223372036854775807  # 보내는 중인 글의 임시 logId(INT64 최대) — 확인할 때 뺀다
 # 넣기가 실패한 뒤 입력칸에 우리 글이 남을 수 있고, 실제로는 나갔을 수도 있는 단계 — 지우고 입력칸 0자를 확인한 뒤 DB를 본다
 DIRTY_STEPS = ('VALUE_MISMATCH', 'LOST_AFTER_SET', 'AX_ERROR', 'UI_ERROR', 'NO_SEND_BUTTON', 'UI_TIMEOUT')
@@ -79,7 +81,16 @@ def same_text(got: object, want: str) -> bool:
     return n(got) == n(want)
 
 
-def osa(script: str, *args: str, timeout: int = 90) -> dict[str, object]:
+def max_wait() -> float:
+    """사용자가 손을 뗄 때까지 기다리는 최대 초(JS의 KAKAO_MAX_WAIT와 같은 값·기본값)."""
+    try:
+        v = float(os.environ.get('KAKAO_MAX_WAIT', '60'))
+        return v if v >= 0 else 60.0
+    except ValueError:
+        return 60.0
+
+
+def osa(script: str, *args: str, timeout: float = 90) -> dict[str, object]:
     try:
         r = subprocess.run(['osascript', '-l', 'JavaScript', os.path.join(HERE, script), *args],
                            capture_output=True, text=True, timeout=timeout)
@@ -91,8 +102,48 @@ def osa(script: str, *args: str, timeout: int = 90) -> dict[str, object]:
         return {'ok': False, 'step': 'UI_ERROR', 'stderr': r.stderr[:200]}
 
 
-def ui(title: str, path: str, mode: str) -> dict[str, object]:
-    return osa('kakao-send-ui.js', title, path, mode)
+def ui(title: str, path: str, mode: str, recent: str = '') -> dict[str, object]:
+    return osa('kakao-send-ui.js', title, path, mode, *([recent] if recent else []))
+
+
+def too_long(text: str) -> int:
+    """카톡이 자르는 길이(3,999자)를 넘는 글자 수. 넘지 않으면 0."""
+    return max(0, len(text.rstrip('\n').encode('utf-16-le')) // 2 - MAX_TEXT)
+
+
+@contextlib.contextmanager
+def recent_texts(a: argparse.Namespace, key: str):
+    """그 방 DB의 최근 글(최근 것부터 최대 8개)을 임시 파일로 넘긴다. 창이 정말 그 방인지 보내기 전에 맞춰 보는 데 쓴다.
+
+    DB를 못 읽거나 최근 글에 글자 글이 없으면 ''(맞춰 볼 것이 없음).
+    """
+    key = key or kakao_db.env_val('KAKAO_DB_KEY') or ''
+    texts: list[str] = []
+    if key and a.chat_id is not None:
+        try:
+            rows = kakao_db.q(key, f"SELECT type, coalesce(message,'') FROM NTChatMessage WHERE chatId={a.chat_id} "
+                                   f"AND logId<{PENDING} ORDER BY logId DESC LIMIT 12")
+            texts = [str(m) for t, m in rows if int(t) in (1, 26) and str(m).strip()][:8]
+        except RuntimeError:
+            texts = []
+    if not texts:
+        yield ''
+        return
+    with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False, encoding='utf-8') as f:
+        json.dump(texts, f, ensure_ascii=False)
+    try:
+        yield f.name
+    finally:
+        os.remove(f.name)
+
+
+def check_room(a: argparse.Namespace, key: str) -> str | None:
+    """사진·파일·답장·멘션을 건드리기 전에 창이 하나이고 그 방이 맞는지 본다. 아니면 멈출 이유."""
+    with recent_texts(a, key) as recent:
+        lines: list[str] = []
+        res = with_window(a, lambda: ui(a.window, '', 'check', recent), lines)
+    print('\n'.join(lines + [json.dumps(res, ensure_ascii=False)]))
+    return None if res.get('ok') else str(res.get('step'))
 
 
 def list_place(a: argparse.Namespace) -> tuple[str, str, bool]:
@@ -139,7 +190,8 @@ def open_window(a: argparse.Namespace) -> dict[str, object]:
     if in_folder:
         # 묶음 줄(조용한 채팅방·오픈프로필) 안의 방은 본창 목록에 줄이 없다 — 목록을 다 읽어도(약 80초) 못 찾는다
         return {'ok': False, 'step': 'ROOM_IN_FOLDER'}
-    return osa('kakao-open-ui.js', a.window, 'open', a.open_hint or '', '', side, near, timeout=240)
+    return osa('kakao-open-ui.js', a.window, 'open', a.open_hint or '', '', side, near,
+               'full' if a.full_scan else '', timeout=240)
 
 
 def with_window(a: argparse.Namespace, call, lines: list[str]) -> dict[str, object]:
@@ -214,6 +266,8 @@ def main() -> int:
     ap.add_argument('--open', action='store_true', help='창이 닫혀 있으면 본창 목록에서 연다')
     ap.add_argument('--open-only', action='store_true', help='창만 열고 보내지 않는다')
     ap.add_argument('--open-hint', default='', help='같은 이름 방이 여럿일 때 미리보기 글로 고르는 말')
+    ap.add_argument('--full-scan', action='store_true',
+                    help='짐작한 줄 근처에 방이 없을 때 목록 전체를 읽는다(느리다, 기본은 NEAR_MISS로 멈춤)')
     ap.add_argument('--bundle-id', help='대상 앱 번들 ID(기본 com.kakao.KakaoTalkMac)')
     ap.add_argument('--pid', type=int, help='대상 앱 PID(번들 ID가 다르면 멈춘다)')
     ap.add_argument('--me', type=int, help='내 user id (없으면 KAKAO_USER_ID)')
@@ -265,6 +319,17 @@ def main() -> int:
             print(f'FAIL KEY {e}')
             return 1
 
+    for kind, p in a.items:
+        over = too_long(open(p, encoding='utf-8').read()) if kind == 'text' else 0
+        if over:
+            print(f'FAIL TOO_LONG {p} — {MAX_TEXT}자를 {over}자 넘는다. 카톡이 뒤를 자르므로 나눠서 보낸다')
+            return 1
+    if special or any(kind != 'text' for kind, _ in a.items):
+        why = check_room(a, key)
+        if why:
+            print(f'FAIL {why}')
+            return 1
+
     if special:
         text = open(a.items[0][1], encoding='utf-8').read()
         if a.reply_to:
@@ -301,7 +366,8 @@ def send_text(a: argparse.Namespace, _kind: str, p: str, key: str, me: int) -> t
     path = os.path.abspath(p)
     lines: list[str] = []
     if a.dry_run:
-        res = with_window(a, lambda: ui(a.window, path, 'set'), lines)
+        with recent_texts(a, key) as recent:
+            res = with_window(a, lambda: ui(a.window, path, 'set', recent), lines)
         print('\n'.join(lines + [json.dumps(res, ensure_ascii=False)]))
         if not res.get('ok'):
             # BOX_NOT_EMPTY 등: 우리가 넣은 글이 아니므로 지우지 않는다
@@ -316,7 +382,8 @@ def send_text(a: argparse.Namespace, _kind: str, p: str, key: str, me: int) -> t
 
     start = int(time.time()) - 2
     before = max_log(a, key)
-    res = with_window(a, lambda: ui(a.window, path, 'send'), lines)
+    with recent_texts(a, key) as recent:
+        res = with_window(a, lambda: ui(a.window, path, 'send', recent), lines)
     print('\n'.join(lines + [json.dumps(res, ensure_ascii=False)]))
     if not res.get('ok'):
         if res.get('step') not in DIRTY_STEPS:
@@ -397,7 +464,9 @@ def send_attachment(a: argparse.Namespace, kind: str, paths: list[str], key: str
 
         res = with_window(a, lambda: attach_ui(a, 'send', staged, arrived, bundle), lines)
         print('\n'.join(lines + [json.dumps(res, ensure_ascii=False)]))
-        if not res.get('ok'):
+        if not res.get('ok') and res.get('mayHaveSent'):
+            print(f"{res.get('step')} 전송 여부가 분명하지 않아 DB로 확인한다")
+        elif not res.get('ok'):
             print(f"FAIL {res.get('step')}")
             return 1, ''
         for _ in range(30):
@@ -431,13 +500,15 @@ def attach_ui(a: argparse.Namespace, mode: str, staged: list[str], arrived=None,
     다음 것을 보낸다(arrived). --paste면 클립보드 붙여넣기(kakao-clip-ui.js): 카톡이 몇 초 앞으로 온다.
     """
     if a.paste:
-        return osa('kakao-clip-ui.js', a.window, mode, *staged)
+        return osa('kakao-clip-ui.js', a.window, mode, *staged, timeout=90 + max_wait())
     if bundle:
-        return osa('kakao-attach-ui.js', a.window, mode, *[os.path.basename(p) for p in staged], timeout=150)
+        return osa('kakao-attach-ui.js', a.window, mode, *[os.path.basename(p) for p in staged], timeout=150 + max_wait())
     res: dict[str, object] = {'ok': False, 'step': 'NO_FILES'}
     for i, path in enumerate(staged):
-        res = osa('kakao-attach-ui.js', a.window, mode, os.path.basename(path))
+        res = osa('kakao-attach-ui.js', a.window, mode, os.path.basename(path), timeout=90 + max_wait())
         if not res.get('ok'):
+            if arrived and i:  # 앞의 것은 이미 나갔다 — 통째로 다시 보내지 않게 알린다
+                res['step'] = f"{res.get('step')}_AFTER_{i}"
             return res
         if arrived and i + 1 < len(staged) and not arrived(i + 1):
             return {'ok': False, 'step': f'NOT_IN_DB_AFTER_{i + 1}'}
