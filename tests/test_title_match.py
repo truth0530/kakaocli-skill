@@ -55,12 +55,14 @@ class TitleMatchTest(unittest.TestCase):
             self.assertEqual(got, [want for _, _, want in cases], name)
 
     def test_row_name_strips_the_kind_prefix_before_comparing(self):
-        code = functions('kakao-open-ui.js', ['memberKey', 'sameTitle']) + "\nconst ROW_KIND = ['오픈채팅', '나와의 채팅'];\n" + \
+        code = functions('kakao-open-ui.js', ['memberKey', 'sameTitle']) + '\n' + re.search(r'^const ROW_KIND = .*\n', read('kakao-open-ui.js'), re.M).group(0) + \
             functions('kakao-open-ui.js', ['sameRowName'])
         cases = [
             ['다솜, 가람, 나래', '가람, 나래, 다솜', True],
             ['오픈채팅, 독서 모임', '독서 모임', True],
             ['나와의 채팅, 가람', '가람', True],
+            ['팀채팅, 독서 모임', '독서 모임', True],
+            ['팀채팅, 독서 모임', '독서 모임 2', False],
             ['오픈채팅, 나래, 가람', '가람, 나래', True],
             # 종류 말은 멤버 이름으로 섞어 세지 않는다
             ['오픈채팅, 가람', '가람, 오픈채팅', False],
@@ -68,6 +70,32 @@ class TitleMatchTest(unittest.TestCase):
         ]
         calls = '[%s]' % ','.join('sameRowName(%s, %s)' % (json.dumps(a), json.dumps(b)) for a, b, _ in cases)
         self.assertEqual(run_js(code, calls), [want for _, _, want in cases])
+
+    def test_row_needs_name_and_member_count(self):
+        code = functions('kakao-open-ui.js', ['memberKey', 'sameTitle']) + '\n' + re.search(r'^const ROW_KIND = .*\n', read('kakao-open-ui.js'), re.M).group(0) + \
+            functions('kakao-open-ui.js', ['sameRowName', 'rowMembers', 'judgeRow'])
+        cases = [
+            [['팀채팅, 독서 모임', '175명', '오전 9:00'], '독서 모임', 175, 'match'],
+            [['독서 모임', '1,204명'], '독서 모임', 1204, 'match'],
+            [['독서 모임', '12명'], '독서 모임', None, 'match'],
+            [['독서 모임', '12명'], '독서 모임', 13, 'members'],
+            [['독서 모임', '어제'], '독서 모임', 13, 'members'],
+            [['가람', '어제'], '가람', 2, 'match'],
+            # 처음 보는 종류 말은 그 방으로 확정하지 않고 후보로만 알린다
+            [['새종류, 독서 모임', '175명'], '독서 모임', 175, 'kind'],
+            # 「가람, 나래」 단체방을 「나래」 방으로 착각하지 않는다
+            [['가람, 나래', '3명'], '나래', 3, 'kind'],
+            [['가람, 나래', '3명'], '나래', 2, ''],
+            [['다른 방', '175명'], '독서 모임', 175, ''],
+            [[], '독서 모임', 175, ''],
+        ]
+        calls = '[%s]' % ','.join('judgeRow(%s, %s, %s)' % tuple(json.dumps(x) for x in c[:3]) for c in cases)
+        self.assertEqual(run_js(code, calls), [c[3] for c in cases])
+
+    def test_opening_does_not_depend_on_system_events(self):
+        # System Events는 목록 분리 단추와 오픈프로필(via) 길에서만 쓴다
+        src = re.sub(r'//.*', '', read('kakao-open-ui.js'))
+        self.assertEqual(src.count("Application('System Events')"), 2)
 
     def test_window_lookup_refuses_two_matching_windows(self):
         for name in ['kakao-attach-ui.js', 'kakao-clip-ui.js', 'kakao-mention-ui.js', 'kakao-reply-ui.js']:
@@ -77,8 +105,7 @@ class TitleMatchTest(unittest.TestCase):
 
     def test_near_miss_stops_unless_full_scan(self):
         src = read('kakao-open-ui.js')
-        self.assertIn("if (!found && !fullScan)", src)
-        self.assertIn("step: 'NEAR_MISS'", src)
+        self.assertIn("guessed && !fullScan) { lap('find'); return done(why('NEAR_MISS'))", src)
         send = read('kakao-send.py')
         self.assertIn("'full' if a.full_scan else ''", send)
 

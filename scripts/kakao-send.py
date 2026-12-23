@@ -146,52 +146,56 @@ def check_room(a: argparse.Namespace, key: str) -> str | None:
     return None if res.get('ok') else str(res.get('step'))
 
 
-def list_place(a: argparse.Namespace) -> tuple[str, str, bool]:
-    """--chat-id 방이 본창 목록 어느 쪽(오픈채팅 = linkId > 0)의 몇 번째 줄쉼인지, 그리고 묶음 줄 안의 방인지. 모르면 ''.
+def list_place(a: argparse.Namespace) -> tuple[str, str, bool, str]:
+    """--chat-id 방이 본창 목록 어느 쪽(오픈채팅 = linkId > 0)의 몇 번째 줄쯤인지, 묶음 줄 안의 방인지, 인원은 몇인지. 모르면 ''.
 
-    kakao-open-ui.js가 목록을 다 읽지 않고 그 줄 근처만 읽게 하는 힌트다(다 읽으면 655줄에 약 80초).
+    kakao-open-ui.js가 목록을 다 읽지 않고 그 줄 근처만 읽게 하는 힌트다(줄 하나에 약 0.07초, 2,610줄이면 약 3분).
     본창 목록 순서(2026-11-18 앱 목록과 DB 대조): 묶음 줄(조용한 채팅방 type 10000, 댓글 모아보기 10001) → 상단 고정 방(pin >= 0,
     큰 값 먼저) → 나머지는 NTChatRoom.lastUpdatedAt 내림차순. 「안 읽은 방 먼저」 정렬이면 안 읽은 글이 있는 방이
     그 안에서 먼저 온다. 이 정렬 설정 값은 DB 설정 표(NTSetting)에 없어, 두 경우의 줄 번호를 둘 다 넘긴다(예: '14,0').
     vtype = 1인 방(조용한 채팅방·오픈프로필 묶음 안의 방)은 본창 목록에 없다 — 세지 않고 셋째 값을 True로 돌려준다.
-    「오픈채팅 목록 분리」(NTSetting openchatlist_issperated)가 켜져 있으면 그 방 쪽 목록에서만 센다.
+    「오픈채팅 목록 분리」(NTSetting openchatlist_issperated)가 켜져 있으면 그 방 쪽 목록에서만, 꺼져 있으면 다 센다. 설정을 바꾼 적이
+    없는 맥에는 이 값이 아예 없다(2026-12-23 실측: 값 없음 = 한 목록) — 그때는 한 목록으로 센 번호를 먼저, 나눠 센 번호를 뒤에 넘긴다.
     열쇠를 새로 만들면 15~60초라 env 열쇠가 있을 때만 본다.
     """
     key = kakao_db.env_val('KAKAO_DB_KEY')
     if a.chat_id is None or not key:
-        return '', '', False
+        return '', '', False, ''
     try:
-        me = kakao_db.q(key, f"SELECT coalesce(linkId,0) > 0, coalesce(vtype,0) FROM NTChatRoom WHERE chatId={a.chat_id}")
+        me = kakao_db.q(key, f"SELECT coalesce(linkId,0) > 0, coalesce(vtype,0), coalesce(activeMembersCount,0) "
+                              f"FROM NTChatRoom WHERE chatId={a.chat_id}")
         if not me:
-            return '', '', False
-        is_open, vtype = (int(x) for x in me[0])
+            return '', '', False, ''
+        is_open, vtype, members = (int(x) for x in me[0])
         side = 'open' if is_open else 'chat'
         if vtype:
-            return side, '', True
+            return side, '', True, ''
         split = kakao_db.q(key, "SELECT boolValue FROM NTSetting WHERE key='openchatlist_issperated'")
-        same_side = f" AND (coalesce(linkId,0) > 0) = {is_open}" if not split or int(split[0][0]) else ''
         rooms = kakao_db.q(key, "SELECT chatId, coalesce(type,0), coalesce(pin,-1), coalesce(countOfNewMessage,0) > 0, "
-                                f"coalesce(lastUpdatedAt,0) FROM NTChatRoom WHERE coalesce(vtype,0) = 0{same_side}")
+                                "coalesce(lastUpdatedAt,0), coalesce(linkId,0) > 0 FROM NTChatRoom WHERE coalesce(vtype,0) = 0")
     except RuntimeError:
-        return '', '', False
+        return '', '', False, ''
     guesses: list[str] = []
-    for unread_first in (True, False):
-        order = sorted(rooms, key=lambda r: (r[1] < 10000, r[1] if r[1] >= 10000 else 0, r[2] < 0, -r[2],
-                                             unread_first and not r[3], -r[4]))
-        at = next((str(i) for i, r in enumerate(order) if int(r[0]) == a.chat_id), '')
-        if at and at not in guesses:
-            guesses.append(at)
-    return side, ','.join(guesses), False
+    for one_side in ([bool(int(split[0][0]))] if split else [False, True]):
+        shown = [r for r in rooms if not one_side or int(r[5]) == is_open]
+        for unread_first in (True, False):
+            order = sorted(shown, key=lambda r: (r[1] < 10000, r[1] if r[1] >= 10000 else 0, r[2] < 0, -r[2],
+                                                 unread_first and not r[3], -r[4]))
+            at = next((str(i) for i, r in enumerate(order) if int(r[0]) == a.chat_id), '')
+            if at and at not in guesses:
+                guesses.append(at)
+    return side, ','.join(guesses), False, str(members or '')
 
 
 def open_window(a: argparse.Namespace) -> dict[str, object]:
-    # 줄 번호 짐작이 빗나가면 목록을 다 읽는다 — 655줄에 한 번 약 80초라(2026-11-18 실측) 쪽 바꾸기·스크롤까지 더해 90초를 넘길 수 있다.
-    side, near, in_folder = list_place(a)
+    side, near, in_folder, members = list_place(a)
     if in_folder:
-        # 묶음 줄(조용한 채팅방·오픈프로필) 안의 방은 본창 목록에 줄이 없다 — 목록을 다 읽어도(약 80초) 못 찾는다
+        # 묶음 줄(조용한 채팅방·오픈프로필) 안의 방은 본창 목록에 줄이 없다 — 목록을 다 읽어도 못 찾는다
         return {'ok': False, 'step': 'ROOM_IN_FOLDER'}
+    # 스크립트가 스스로 멈추는 시간(30초, 목록을 다 읽으면 230초)에 손을 뗄 때까지 기다리는 시간을 더한다
+    limit = 240 if a.full_scan or not near else 45
     return osa('kakao-open-ui.js', a.window, 'open', a.open_hint or '', '', side, near,
-               'full' if a.full_scan else '', timeout=240)
+               'full' if a.full_scan else '', members, timeout=limit + max_wait())
 
 
 def with_window(a: argparse.Namespace, call, lines: list[str]) -> dict[str, object]:
