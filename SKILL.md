@@ -332,6 +332,8 @@ export KAKAO_ENV_FILE=~/.config/<이름>/secrets.env
 python3 scripts/kakao-send.py --window "<창 제목>" --chat-id <CHAT_ID> --file msg.txt              # 미리보기만(기본, 카톡 안 건드림)
 python3 scripts/kakao-send.py --window "<창 제목>" --chat-id <CHAT_ID> --file msg.txt --dry-run    # 넣었다 지우기만
 python3 scripts/kakao-send.py --window "<창 제목>" --chat-id <CHAT_ID> --file msg.txt --me <USER_ID> --send
+# 권장(한 번에): 인원·같은 글·창·방 확인 → 보내기 → 기록 대조. 확인만 하려면 --send 대신 --check
+python3 scripts/kakao-send.py --window "<창 제목>" --chat-id <CHAT_ID> --expect-members <인원> --open --file msg.txt --send
 # 사진·파일: --photo / --attach (여러 번 쓸 수 있다, --file과 섞어도 된다 — 적은 순서대로 보낸다, 이어진 사진 2장 이상은 「사진 N장」 묶음 하나)
 python3 scripts/kakao-send.py --window "<창 제목>" --chat-id <CHAT_ID> --photo a.jpg --attach report.pdf --dry-run
 python3 scripts/kakao-send.py --window "<창 제목>" --chat-id <CHAT_ID> --photo a.jpg --attach report.pdf --me <USER_ID> --send
@@ -363,6 +365,12 @@ python3 scripts/kakao-send.py --window "<창 제목>" --chat-id <CHAT_ID> --file
 | `FAIL TOO_LONG` | 글이 3,999자를 넘는다. 카톡이 뒤를 자르므로 나눠서 보낸다. 카톡을 건드리지 않았다 |
 | `FAIL WRONG_ROOM chat=…` | 창 이름이 `--chat-id` 방이 아니었다 — 글이 다른 방(chat=…)으로 나갔다. 다시 보내지 마라 |
 | `OPEN_OK <제목> OPENED·ALREADY_OPEN` | `--open-only`로 창을 열었거나 이미 열려 있었다. 아무것도 보내지 않았다 |
+| `BEFORE_OK members=… same_text=0` | 보내기 직전 DB 확인을 통과했다(인원, 24시간 안의 같은 글) |
+| `ONE_COPY` | 이번에 나간 같은 글이 모든 방을 통틀어 이 방의 한 건뿐이다 |
+| `FAIL MEMBER_COUNT_DIFFERS` | `--expect-members`와 DB 인원이 다르다. 보내지 않았다 |
+| `FAIL ALREADY_SENT <시각> logId=…` | 24시간 안에 이 방에 보낸 같은 글(또는 앞 40자가 같은 긴 글)이 있다. 보내지 않았다. 일부러 또 보낼 때만 `--allow-duplicate` |
+| `FAIL SENT_MORE_THAN_ONCE chat=… logId=…` | 글은 나갔고, 같은 글이 한 건 더 있다. 다시 보내지 말고 적힌 방을 본다 |
+| `CHECK_OK` | `--check` 통과. 입력도 전송도 하지 않았다 |
 | `FAIL LEAKED <logId>` | 답장·멘션 dry-run이나 실패 뒤 DB에 내 새 글이 생겼다 — 보내면 안 되는 글이 나갔다. 그 방을 바로 확인한다 |
 | `FAIL REPLY_NOT_LINKED` | 글은 나갔지만 답장으로 이어지지 않고 보통 글로 갔다. 다시 보내지 마라 |
 | `FAIL WINDOW_OPEN_FAILED <이유>`·`AMBIGUOUS` | `--open`으로 창을 못 열었다. 이유가 `NEAR_MISS`면 DB로 짐작한 줄 근처에 그 방이 없었다 — 열쇠(`KAKAO_ENV_FILE`)가 env에 있는지 보고, 그래도면 `--full-scan`(느리다). 같은 이름 줄이 여럿이면 `--open-hint`(§8-2). 이유가 `ROOM_IN_FOLDER`면 「조용한 채팅방」·오픈프로필 묶음 안의 방이라 본창 목록에 줄이 없다 — 그 방 창을 사람이 열어 둬야 한다 |
@@ -432,7 +440,7 @@ python3 scripts/kakao-send.py --window "<창 제목>" --chat-id <CHAT_ID> --file
 - 눌렀는데 그 제목 창 대신 다른 창이 생기면 `OPENED_OTHER_WINDOW`와 그 창 이름(`other`)을 낸다 — 2026-11-18 704줄 목록 시험에서 나와의 채팅을 열려다 다른 오픈채팅 창이 뜨고 그 제목 창은 안 열린 일이 한 번 있었다(같은 때 다른 프로그램도 본창을 읽고 있어 원인은 가리지 못했다). 그 방은 읽음 처리됐을 수 있으니 보고에 적는다. 보이는 쪽은 목록 이름 옆 ▼ 그림(`AXImage` 설명 `common icon triangledown dark`)의 x가 「오픈채팅」 단추 x보다 크면 오픈채팅이다(실측 채팅 127·오픈채팅 211, 단추 152). **단추의 AXHelp 「채팅 목록 전환」은 목록을 바꿔도 그대로 남을 때가 있어 판정에 쓰지 않는다**(2026-11-18 실측: 목록은 0.3초 안에 바뀌었는데 도움말은 어느 쪽이든 「오픈채팅」 단추에 붙어 있었다). 출력 `listSide`(처음 쪽)·`listSwitched`(바꾼 쪽)·`listRestored`(되돌렸는지). 바꾼 뒤 ▼가 옮겨 가지 않으면 `LIST_NOT_SWITCHED`. ▼ 설명의 `dark`는 어두운 화면에서 본 값이라 스크립트는 `common icon triangledown`으로 시작하는지만 본다.
 - **이름 없는 단체방은 멤버 순서를 무시하고 비교한다.** 제목이 멤버 이름을 쉼표로 이은 것이라 아카이브와 목록·창의 순서가 다를 수 있다(DB에 순서 정보 없음). 쉼표가 있는 이름끼리는 멤버 묶음을 정렬해 비교하고(`sameTitle`), 종류 말(「오픈채팅, 」·「나와의 채팅, 」·「팀채팅, 」)은 떼고 비교한다. 이름이 맞는 채팅 창이 둘 이상이면 `AMBIGUOUS_WINDOWS`로 멈춘다(글도 같다, 2026-12-22부터).
 - **본창 검색칸에 글자가 남아 있으면 목록이 걸러져 방을 못 찾는다.** 글자만 비우면 목록이 걸러진 채 남을 때가 있어(2026-12-22), 비운 뒤 「검색」 단추로 검색칸을 닫고 찾은 다음 글자를 되돌린다(출력 `searchCleared`·`searchRestored`). 카톡이 맨 앞이면 사용자가 찾는 중일 수 있어 `SEARCH_FILTERED`로 멈춘다.
-- **같은 이름 줄이 둘이면 `AMBIGUOUS`로 멈춘다.** 흔한 경우는 나와의 채팅 — 줄 이름이 내 이름이라 내 오픈프로필 줄과 겹친다. 줄의 배지 이미지 설명이 나와의 채팅은 `badge me`, 오픈채팅은 `badge openchat room`이라 `--open-hint "badge me"`로 고른다. 힌트는 줄 미리보기 글(줄 안 `textArea`)에도 맞춰 본다.
+- **같은 이름 줄이 둘이면 `AMBIGUOUS`로 멈춘다.** 흔한 경우는 나와의 채팅 — 줄 이름이 내 이름이라 내 오픈프로필 줄과 겹친다. `--open-hint "badge me"`(나와의 채팅)나 `"badge openchat room"`(오픈채팅)으로 고른다. 예전에는 줄의 배지 이미지 설명이었는데 카톡 26.10은 그 그림을 내주지 않아(2026-12-23), 줄 이름 앞의 방 종류로 맞춰 본다. 힌트는 줄 미리보기 글(줄 안 `textArea`)에도 맞춰 본다.
 - 오픈프로필로 온 1:1 대화는 본창 줄 이름이 내 오픈프로필 이름이고, 그 줄의 「채팅방 열기」는 대화 창이 아니라 제목 없는 「오픈프로필 대화 목록」 창을 연다. 진짜 대화 창 제목은 상대 이름이다. 이때는 `kakao-open-ui.js <상대 이름> open "" <내 오픈프로필 이름>`(4번째 인자 via)으로 목록 창을 거쳐 연다(이 판에서는 따로 시험하지 않았다).
 - **창을 열면 그 방의 안 읽은 글이 읽음 처리된다**(상대 화면의 숫자 1이 사라진다). 남의 1:1 방을 시험으로 열지 않는다.
 

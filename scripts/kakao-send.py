@@ -3,11 +3,14 @@
 
 사용: kakao-send.py --window <창 제목> --chat-id <CHAT_ID> [--file <글.txt>] [--photo <사진>]... [--attach <파일>]...
                     [--reply-to <원글 logId> [--reply-fallback]] [--mention <이름>]... [--open] [--open-hint <말>]
-                    [--bundle-id <번들 ID>] [--pid <PID>] [--me <내 USER_ID>] (--send | --dry-run)
+                    [--bundle-id <번들 ID>] [--pid <PID>] [--me <내 USER_ID>] [--expect-members <인원>] (--send | --dry-run | --check)
       kakao-send.py --window <창 제목> --open-only [--open-hint <말>] [--bundle-id …] [--pid …]
   --send      : 실제로 보낸다. --send도 --dry-run도 없으면 미리보기만 한다(보낼 곳·글·파일을 찍고 종료 코드 2, 카톡을 건드리지 않음).
   --dry-run   : 글은 입력칸에 넣었다 지우고, 사진·파일은 확인 시트(「N개 전송」)까지 가서 취소하고, 답장은 열어 글을 넣었다가
                 비우고 닫는다. 보내지 않는다. 답장·멘션 dry-run은 끝나고 DB에 내 새 글이 생겼는지 다시 본다(FAIL LEAKED).
+  --check     : 보내기 전 확인만 한다(인원·같은 글·창 하나·창의 최근 글). 입력칸에 아무것도 넣지 않는다. 끝 줄 CHECK_OK.
+  --expect-members : 사용자가 확인한 그 방 인원. DB 인원과 다르면 보내지 않는다(FAIL MEMBER_COUNT_DIFFERS).
+  --allow-duplicate : 24시간 안에 이 방에 보낸 같은 글이 있어도 보낸다. 없으면 FAIL ALREADY_SENT로 멈춘다(--file 글만).
   --window    : 채팅 창 제목(방 이름, 나와의 채팅은 내 이름).
   --open      : 창이 닫혀 있으면(WINDOW_NOT_OPEN) 본창 채팅 목록에서 그 방을 한 번 열고 이어 간다(kakao-open-ui.js).
                 열면 그 방의 안 읽은 글이 읽음 처리된다. 못 열면 FAIL WINDOW_OPEN_FAILED <이유>.
@@ -44,6 +47,7 @@
 열쇠·DB 경로는 kakao_db.py와 같은 규칙(KAKAO_DB_KEY·KAKAO_DB_PATH·KAKAO_ENV_FILE)으로 읽는다.
 글은 보낸 뒤 DB에 남은 글 전체를 파일과 글자 대조해 CONTENT SAME을 찍는다(다르면 FAIL CONTENT_MISMATCH). 파일이 낡은 글이면
 낡은 글이 SAME으로 나간다 — 보낼 글은 보내기 직전에 새로 쓰고 미리보기 출력으로 확인한다.
+보낸 뒤 모든 방에서 이번에 나간 같은 글이 이 방의 한 건뿐인지도 본다(ONE_COPY, 아니면 FAIL SENT_MORE_THAN_ONCE).
 창 이름이 --chat-id 방과 달라 다른 방으로 나갔으면 FAIL WRONG_ROOM chat=<실제 방>(다시 보내지 않는다).
 끝 줄: SENT_OK <KST> | REPLY_OK logId=… to=… | DRYRUN_OK | OPEN_OK … | PREVIEW_ONLY | FAIL <단계>   (종료 코드 0이면 성공)
 권한: 손쉬운 사용(System Events), 전체 디스크 접근(DB 확인).
@@ -71,6 +75,7 @@ import kakao_db  # noqa: E402
 DOWNLOADS = os.path.expanduser('~/Downloads')
 TYPES = {'photo': (2, 27), 'attach': (18,)}
 MAX_TEXT = 3999  # 카톡은 이보다 긴 글을 잘라 보낸다(2026-12-21: 4,141자 → 3,999자)
+SAME_WINDOW = 24 * 3600  # 이 시간 안에 같은 방에 보낸 같은 글이 있으면 두 번 보내는 것으로 보고 멈춘다(초)
 PENDING = 9223372036854775807  # 보내는 중인 글의 임시 logId(INT64 최대) — 확인할 때 뺀다
 # 넣기가 실패한 뒤 입력칸에 우리 글이 남을 수 있고, 실제로는 나갔을 수도 있는 단계 — 지우고 입력칸 0자를 확인한 뒤 DB를 본다
 DIRTY_STEPS = ('VALUE_MISMATCH', 'LOST_AFTER_SET', 'AX_ERROR', 'UI_ERROR', 'NO_SEND_BUTTON', 'UI_TIMEOUT')
@@ -135,6 +140,41 @@ def recent_texts(a: argparse.Namespace, key: str):
         yield f.name
     finally:
         os.remove(f.name)
+
+
+def same_or_start(old: str, new: str) -> bool:
+    """같은 글이거나, 앞 40자가 같은 긴 글(조금 고쳐 다시 보내는 경우). 짧은 글은 전체가 같을 때만."""
+    n = lambda s: str(s).replace('\r\n', '\n').replace('\r', '\n').strip()  # noqa: E731
+    o, w = n(old), n(new)
+    return o == w or (len(o) >= 40 and len(w) >= 40 and o[:40] == w[:40])
+
+
+def before_send(a: argparse.Namespace, key: str, me: int, texts: list[str]) -> str | None:
+    """보내기 직전 DB 확인: 방 인원과, 같은 글을 이미 보냈는지. 멈출 이유나 None. 약 0.02초(2026-12-23)."""
+    rows = kakao_db.q(key, f"SELECT coalesce(activeMembersCount,0) FROM NTChatRoom WHERE chatId={a.chat_id}")
+    if not rows:
+        return 'ROOM_NOT_IN_DB'
+    members = int(rows[0][0])
+    if a.expect_members is not None and members != a.expect_members:
+        return f'MEMBER_COUNT_DIFFERS 확인한 인원 {a.expect_members}, 지금 {members}'
+    seen = 'same_text=0'
+    if texts and a.allow_duplicate:
+        seen = 'same_text=확인 안 함'
+    elif texts:
+        # 보내는 중인 글(logId가 PENDING)도 센다 — 방금 누른 전송이 아직 끝나지 않았을 수 있다
+        mine = kakao_db.q(key, f"SELECT logId, sentAt, coalesce(message,'') FROM NTChatMessage WHERE chatId={a.chat_id} "
+                               f"AND authorId={me} AND sentAt>={int(time.time()) - SAME_WINDOW} ORDER BY sentAt DESC")
+        old = next((r for r in mine if any(same_or_start(r[2], t) for t in texts)), None)
+        if old:
+            return f'ALREADY_SENT {kst(old[1])} logId={old[0]} — 24시간 안에 이 방에 보낸 같은 글이 있다'
+    print(f'BEFORE_OK members={members} {seen}')
+    return None
+
+
+def other_copies(a: argparse.Namespace, key: str, me: int, top: int, log_id: int, head: str) -> list[list[Any]]:
+    """보내기 직전(top)부터 모든 방에 생긴 내 같은 글 가운데 방금 확인한 글이 아닌 것."""
+    return kakao_db.q(key, f"SELECT chatId, logId FROM NTChatMessage WHERE logId>{top} AND authorId={me} AND logId<>{log_id} "
+                           f"AND substr(message,1,{len(head)})={sql_str(head)} ORDER BY logId")
 
 
 def check_room(a: argparse.Namespace, key: str) -> str | None:
@@ -275,9 +315,12 @@ def main() -> int:
     ap.add_argument('--bundle-id', help='대상 앱 번들 ID(기본 com.kakao.KakaoTalkMac)')
     ap.add_argument('--pid', type=int, help='대상 앱 PID(번들 ID가 다르면 멈춘다)')
     ap.add_argument('--me', type=int, help='내 user id (없으면 KAKAO_USER_ID)')
+    ap.add_argument('--expect-members', type=int, metavar='인원', help='사용자가 확인한 방 인원. DB와 다르면 멈춘다')
+    ap.add_argument('--allow-duplicate', action='store_true', help='24시간 안에 보낸 같은 글이 있어도 보낸다')
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument('--send', action='store_true', help='실제로 보낸다(없으면 미리보기)')
     mode.add_argument('--dry-run', action='store_true')
+    mode.add_argument('--check', action='store_true', help='보내기 전 확인만 한다(입력칸도 안 건드림)')
     a = ap.parse_args()
     if a.bundle_id:
         os.environ['KAKAO_BUNDLE_ID'] = a.bundle_id
@@ -308,11 +351,12 @@ def main() -> int:
         if kind != 'emoticon' and not os.path.isfile(p):
             print(f'FAIL NO_SUCH_FILE {p}')
             return 1
-    if not a.send and not a.dry_run:
+    if not a.send and not a.dry_run and not a.check:
         return preview(a, a.items)
 
     key, me = '', 0
-    if a.send or special or any(kind == 'emoticon' for kind, _ in a.items):
+    guarded = a.send or a.check or a.expect_members is not None
+    if guarded or special or any(kind == 'emoticon' for kind, _ in a.items):
         me = int(a.me or kakao_db.env_val('KAKAO_USER_ID') or 0)
         if not me:
             print('FAIL NO_USER_ID (--me 또는 KAKAO_USER_ID)')
@@ -328,6 +372,20 @@ def main() -> int:
         if over:
             print(f'FAIL TOO_LONG {p} — {MAX_TEXT}자를 {over}자 넘는다. 카톡이 뒤를 자르므로 나눠서 보낸다')
             return 1
+    if guarded:
+        # 답장·멘션은 같은 짧은 글(「네」)을 여러 번 쓸 수 있어 같은 글 확인에서 뺀다
+        texts = [] if special or a.dry_run else [open(p, encoding='utf-8').read() for kind, p in a.items if kind == 'text']
+        try:
+            why = before_send(a, key, me, texts)
+        except RuntimeError as e:
+            why = f'DB {e}'
+        if why:
+            print(f'FAIL {why}')
+            return 1
+    if a.check:
+        why = check_room(a, key)
+        print(f'FAIL {why}' if why else 'CHECK_OK 보내지 않았다')
+        return 1 if why else 0
     if special or any(kind != 'text' for kind, _ in a.items):
         why = check_room(a, key)
         if why:
@@ -386,6 +444,7 @@ def send_text(a: argparse.Namespace, _kind: str, p: str, key: str, me: int) -> t
 
     start = int(time.time()) - 2
     before = max_log(a, key)
+    top = int(kakao_db.q(key, f"SELECT coalesce(max(logId),0) FROM NTChatMessage WHERE logId<{PENDING}")[0][0])
     with recent_texts(a, key) as recent:
         res = with_window(a, lambda: ui(a.window, path, 'send', recent), lines)
     print('\n'.join(lines + [json.dumps(res, ensure_ascii=False)]))
@@ -410,6 +469,11 @@ def send_text(a: argparse.Namespace, _kind: str, p: str, key: str, me: int) -> t
                 print(f'FAIL CONTENT_MISMATCH 글은 나갔다(logId {log_id}) — DB {len(str(message))}자, 파일 {len(msg)}자. 다시 보내지 마라')
                 return 1, ''
             print('CONTENT SAME')
+            extra = other_copies(a, key, me, top, log_id, head)
+            if extra:
+                print('FAIL SENT_MORE_THAN_ONCE', ' '.join(f'chat={c} logId={i}' for c, i in extra), '— 다시 보내지 마라')
+                return 1, ''
+            print('ONE_COPY')
             return 0, kst(sent_at)
         time.sleep(0.3)
     if not res.get('ok'):

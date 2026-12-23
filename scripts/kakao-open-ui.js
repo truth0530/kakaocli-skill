@@ -307,6 +307,10 @@ function run(argv) {
       const cell = axArr(rows[i], 'AXChildren')[0];
       const previews = axKids(cell, 'AXScrollArea').map((a) => axKids(a, 'AXTextArea').map((x) => axStr(x, 'AXValue') || '').join(' '));
       const badges = axKids(cell, 'AXImage').map((x) => axStr(x, 'AXDescription') || '');
+      // 카톡 26.10은 배지 그림을 내주지 않는다(2026-12-23) — 줄 이름 앞의 방 종류를 예전 배지 말로도 맞춰 본다
+      const name = nfc(t[0] || '');
+      if (name.indexOf('나와의 채팅, ') === 0) badges.push('badge me');
+      if (name.indexOf('오픈채팅, ') === 0) badges.push('badge openchat room');
       return t.slice(1).concat(previews, badges).some((x) => nfc(x).indexOf(nfc(hint)) >= 0);
     };
     const verdict = {}; // 줄 번호 → judgeRow 결과
