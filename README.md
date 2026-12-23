@@ -36,7 +36,7 @@ macOS 카카오톡 데스크톱의 로컬 DB를 [kakaocli](https://github.com/si
 필요한 것: macOS, 카카오톡 데스크톱(로그인 상태), [kakaocli](https://github.com/silver-flight-group/kakaocli)(`brew install silver-flight-group/tap/kakaocli`), python3 3.9 이상(macOS 기본 `/usr/bin/python3`도 된다). 권한은 SKILL.md §1.
 
 ```bash
-git clone https://github.com/Tygb99/kakaocli-skill.git ~/skills/kakaocli-skill
+git clone https://github.com/truth0530/kakaocli-skill.git ~/skills/kakaocli-skill
 ln -s ~/skills/kakaocli-skill ~/.claude/skills/kakaocli-skill     # Claude Code. 다른 에이전트는 그 에이전트의 스킬 폴더(예: ~/.agents/skills/)
 ```
 
@@ -66,6 +66,7 @@ ln -s ~/skills/kakaocli-skill ~/.claude/skills/kakaocli-skill     # Claude Code.
 
 ## 출처
 
+- 이 저장소는 [Tygb99/kakaocli-skill](https://github.com/Tygb99/kakaocli-skill)의 포크다.
 - `derive-key.py`는 kakaocli의 `Sources/KakaoCore/Database/KeyDerivation.swift`를 파이썬으로 옮긴 것이다(MIT, Copyright (c) 2026 Silver Flight Group, LLC). 원 구현은 [blluv의 gist](https://gist.github.com/blluv/8418e3ef4f4aa86004657ea524f2de14)를 기반으로 한다.
 - `recover-uid.py`는 kakaocli `DeviceInfo.swift`의 user ID 복구 방식(Strategy 3)을 멀티코어로 다시 짠 것이다.
 - kakaocli 라이선스 전문은 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

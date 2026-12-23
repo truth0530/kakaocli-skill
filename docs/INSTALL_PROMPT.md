@@ -15,7 +15,12 @@
 
 ### 2. 새로 받기
 - 카톡 스킬을 쓸 프로젝트 폴더를 사용자에게 묻고, 그 프로젝트의 `.claude/skills/kakaocli-skill`에 받는다(다른 에이전트는 그 에이전트의 스킬 폴더).
-- 이 문서가 있는 브랜치를 받는다. `main`에 이 문서가 있으면 `main`이다.
+- `main`을 받는다. GitHub 로그인은 필요 없다:
+
+  ```bash
+  git clone https://github.com/truth0530/kakaocli-skill.git "<프로젝트>/.claude/skills/kakaocli-skill"
+  ```
+- 예전에 받은 폴더면 `git remote -v`와 브랜치를 먼저 본다. 이 저장소의 `main`이면 `git pull --ff-only`, 다른 저장소(원본 Tygb99 등)나 지금은 없는 브랜치면 스킬 폴더 밖으로 옮겨 두고 새로 받는다.
 - 그 폴더가 이미 있으면 사용자가 고친 내용이 있는지 먼저 본다. 있으면 덮어쓰기 전에 묻는다.
 
 ### 3. 설정

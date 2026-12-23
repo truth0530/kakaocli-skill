@@ -2,7 +2,8 @@
 """방 하나의 정보를 한 번에 읽는다: 방 번호·창 제목·인원·안 읽은 글, 최근 대화, 낱말로 찾은 예전 대화.
 
 사용: kakao-room.py <방 이름 | --chat-id ID> [-n 30] [--find <낱말>]... [--since YYYY-MM-DD] [--full] [--raw]
-  <방 이름>  : 이름이 똑같은 방이 하나면 그 방, 없으면 낱말이 모두 든 방. 둘 이상이면 고르지 않고 후보만 보인다(종료 코드 3).
+  <방 이름>  : 띄어쓰기·기호·이모지와 이름 뒤 숫자를 빼고 같은 방(「홍길동」이면 「홍 길동86」도), 없으면 낱말이 모두 든 방.
+               둘 이상이면 이름이 똑같은 방이 있어도 고르지 않고, 마지막 글 날짜와 함께 후보만 보인다(종료 코드 3).
   -n         : 최근 글 수(기본 30, 0이면 최근 대화를 읽지 않는다).
   --find     : 최근 글보다 앞선 대화에서 이 낱말이 든 글(여러 번 쓰면 하나라도 든 글). 최대 20개, 최신 것부터 골라 시간순으로 보인다.
   --since    : --find를 이 날짜(KST) 뒤로만 찾는다.
@@ -81,14 +82,21 @@ def rooms(key: str, me: int = 0) -> list[dict]:
     return out
 
 
+def plain(name: str) -> str:
+    """견줄 때 쓰는 이름: 띄어쓰기·기호·이모지를 빼고 소문자로."""
+    return ''.join(c for c in nfc(name).casefold() if c.isalnum())
+
+
 def pick(all_rooms: list[dict], name: str) -> list[dict]:
-    """이름이 똑같은 방들. 없으면 띄어 쓴 낱말이 모두 든 방들. 최근 순."""
+    """이름이 같거나 띄어쓰기·기호·뒤 숫자만 다른 방들. 없으면 띄어 쓴 낱말이 모두 든 방들. 최근 순."""
     want = nfc(name).strip()
     if want in ('나와의 채팅', '나와의채팅'):
         return [r for r in all_rooms if r['kind'] == '나와의 채팅']
     key = lambda s: sorted(x.strip() for x in s.split(','))  # noqa: E731 — 이름 없는 단체방은 멤버 순서가 다를 수 있다
     all_rooms = [r for r in all_rooms if r['kind'] != '나와의 채팅']  # 내 이름과 같은 사람 방과 섞지 않는다
-    hits = [r for r in all_rooms if r['name'] == want or (',' in want and key(r['name']) == key(want))]
+    base = plain(want)
+    hits = [r for r in all_rooms if r['name'] == want or (',' in want and key(r['name']) == key(want))
+            or (base and ',' not in r['name'] and base in (plain(r['name']), plain(r['name']).rstrip('0123456789')))]
     if not hits:
         words = want.casefold().split()
         hits = [r for r in all_rooms if words and all(w in r['name'].casefold() for w in words)]
