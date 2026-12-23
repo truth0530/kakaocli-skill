@@ -17,7 +17,7 @@ macOS 카카오톡 데스크톱의 로컬 DB를 [kakaocli](https://github.com/si
 - 큰 ID 정밀도, 보내는 중인 임시 줄, 수정 기록 같은 조회 함정
 - 채팅 창으로 글·사진·파일을 보내고 DB로 전송 확인(기본은 미리보기, 실제 전송은 `--send`, `--dry-run` 지원). 사진·파일은 「파일전송」 단추로 뒤에서(클립보드 안 씀), 사진 여러 장도 같은 길로 「사진 N장」 묶음 하나로 간다(클립보드 붙여넣기 `--paste`는 그 길이 안 될 때, 카톡이 몇 초 앞으로 온다)
 - 카카오 이모티콘 보내기(`--emoticon`) — 이모티콘 창의 탭·칸은 접근성으로 누를 수 없어 그 누르기만 Aside Computer Use에 맡긴다(Aside 앱·CLI 필요)
-- 닫힌 채팅 창 열기(본창 목록에서 그 방 줄을 선택하고 Return — 목록을 다 읽지 않고 DB 순서로 짐작한 줄 근처만 읽어, 655줄 목록에서 보내기까지 약 80초 → 약 6초. 카톡 설정 「오픈채팅 목록 분리」가 켜져 있으면 목록을 그 방 쪽(채팅/오픈채팅)으로 바꿔 찾고 되돌리기, 꺼져 있으면 한 목록에서 바로, 같은 이름 줄은 배지·미리보기로 고르기)
+- 닫힌 채팅 창 열기(본창 목록에서 그 방 줄을 선택하고 Return — 목록을 다 읽지 않고 DB 순서로 짐작한 줄 근처에서 이름과 인원이 모두 맞는 줄만 골라, 2,610줄 목록에서 1.0~1.6초(2026-12-23). 카톡 설정 「오픈채팅 목록 분리」가 켜져 있으면 목록을 그 방 쪽(채팅/오픈채팅)으로 바꿔 찾고 되돌리기, 꺼져 있으면 한 목록에서 바로, 같은 이름 줄은 배지·미리보기로 고르기)
 - 특정 글에 답장(오픈채팅은 「댓글」)하고 DB로 답장 연결 확인. 답장을 못 붙이면 입력칸을 비운 뒤 보통 글로 보내는 `--reply-fallback`
 - 보내기 직전에 창의 최근 글을 그 방 DB와 맞춰 보고, 다른 방이거나 같은 이름 창이 둘이면 보내지 않음(`ROOM_MISMATCH`·`AMBIGUOUS_WINDOWS`). 3,999자를 넘는 글도 보내기 전에 멈춤
 - 보낸 뒤 DB 글을 파일과 글자 대조(`CONTENT SAME`), 창 이름이 다른 방이면 `WRONG_ROOM`으로 알림, 실패해도 입력칸에 글을 남기지 않음
@@ -27,7 +27,7 @@ macOS 카카오톡 데스크톱의 로컬 DB를 [kakaocli](https://github.com/si
 
 ## katok·kakao-route와 함께 쓸 때 (2026-11-26)
 
-- 글은 [katok](https://github.com/nemc-team/katok-private)으로 보낸다. 사진·파일·사진 묶음·답장·멘션은 `kakao-route … --confirm`으로 보낸다. kakao-route가 이 저장소의 `scripts/kakao-send.py`를 부른다.
+- 글은 이 저장소의 `scripts/kakao-send.py`로 보낸다(화면을 빼앗지 않고, 보낸 뒤 DB로 대조한다). 이 길을 못 쓸 때와 초안·예약만 [katok](https://github.com/nemc-team/katok-private)을 쓴다. 사진·파일·사진 묶음·답장·멘션은 `kakao-route … --confirm`으로 보낸다. kakao-route가 이 저장소의 `scripts/kakao-send.py`를 부른다.
 - `kakaocli send`는 쓰지 않는다. 방 이름 일부만 맞아도 방을 고르고, `--me`를 무시하고 다른 방을 찾은 적이 있다. `kakaocli`는 읽기 전용 조회에만 쓴다.
 - 맥을 옮겼거나 카톡을 다시 설치했으면 env 파일(SKILL.md §7-1)을 새로 만든다. `scripts/kakao_db.py`는 `KAKAO_USER_ID`가 있으면 이 맥 열쇠로 열리는 가장 최근 DB를 스스로 고르고, env 값이 옛 DB를 가리키면 `NOTE`로 알린다.
 
@@ -36,10 +36,11 @@ macOS 카카오톡 데스크톱의 로컬 DB를 [kakaocli](https://github.com/si
 필요한 것: macOS, 카카오톡 데스크톱(로그인 상태), [kakaocli](https://github.com/silver-flight-group/kakaocli)(`brew install silver-flight-group/tap/kakaocli`), python3 3.9 이상(macOS 기본 `/usr/bin/python3`도 된다). 권한은 SKILL.md §1.
 
 ```bash
-git clone https://github.com/Tygb99/kakaocli-skill.git ~/skills/kakaocli-skill
+git clone https://github.com/truth0530/kakaocli-skill.git ~/skills/kakaocli-skill
 ln -s ~/skills/kakaocli-skill ~/.claude/skills/kakaocli-skill     # Claude Code. 다른 에이전트는 그 에이전트의 스킬 폴더(예: ~/.agents/skills/)
 ```
 
+- 에이전트에게 맡기려면 [`docs/INSTALL_PROMPT.md`](docs/INSTALL_PROMPT.md)의 한 줄을 붙여 넣는다(설치·업데이트·프로젝트 연결까지).
 - 에이전트를 새로 시작해야 스킬 목록에 나타난다. 「카톡 검색해줘」처럼 말했을 때 `kakaocli-skill`을 읽으면 설치된 것이다.
 - SKILL.md의 `scripts/...` 명령은 이 폴더(`~/skills/kakaocli-skill`)에서 실행한다.
 - 예전 이름 `kakaocli-auth`로 설치했다면: 폴더를 `kakaocli-skill`로 옮기고, 스킬 폴더의 `kakaocli-auth` 링크를 지운 뒤 위 `ln -s`로 다시 건다. 스크립트에 옛 경로(`.../kakaocli-auth/scripts`)를 적어 둔 곳도 바꾼다.
@@ -52,6 +53,7 @@ ln -s ~/skills/kakaocli-skill ~/.claude/skills/kakaocli-skill     # Claude Code.
 | `pick-account-hash.sh` | plist에서 활성 계정 해시 하나 고르기 |
 | `recover-uid.py` | 계정 해시로 user ID 복구(멀티코어) |
 | `derive-key.py` | Device UUID + user ID → DB 열쇠 |
+| `kakao-room.py` | 방 하나의 번호·인원·최근 대화와, 낱말로 찾은 예전 대화를 한 번에 읽기(창을 열지 않음) |
 | `kakao_db.py` | env의 열쇠·DB 경로로 빠른 질의 (모듈·명령 겸용) |
 | `kakao-send.py` + `kakao-send-ui.js` | 채팅 창으로 글·사진·파일·이모티콘을 보내고 DB로 확인 |
 | `kakao-attach-ui.js` | 사진·파일을 「파일전송」 단추로 뒤에서 보내기(`--photo`·`--attach` 기본 길). 이름을 여러 개 주면 함께 골라 「사진 N장」 묶음 하나로 |
@@ -64,6 +66,7 @@ ln -s ~/skills/kakaocli-skill ~/.claude/skills/kakaocli-skill     # Claude Code.
 
 ## 출처
 
+- 이 저장소는 [Tygb99/kakaocli-skill](https://github.com/Tygb99/kakaocli-skill)의 포크다.
 - `derive-key.py`는 kakaocli의 `Sources/KakaoCore/Database/KeyDerivation.swift`를 파이썬으로 옮긴 것이다(MIT, Copyright (c) 2026 Silver Flight Group, LLC). 원 구현은 [blluv의 gist](https://gist.github.com/blluv/8418e3ef4f4aa86004657ea524f2de14)를 기반으로 한다.
 - `recover-uid.py`는 kakaocli `DeviceInfo.swift`의 user ID 복구 방식(Strategy 3)을 멀티코어로 다시 짠 것이다.
 - kakaocli 라이선스 전문은 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).

@@ -40,11 +40,15 @@ function roomMatches(want, seen) {
   const hit = want.map(n).filter((w) => have.some((h) => h === w || (w.length > 30 && h.length > 30 && h.slice(0, 30) === w.slice(0, 30)))).length;
   return { ok: hit > 0 && hit * 2 >= want.length, hit, of: want.length };
 }
-function lastTexts(pid, title) {
+// 창의 말풍선 글을 최신 줄부터 한 줄씩 모으며 enough(모은 글)가 참이 되면 멈춘다. 최대 40줄.
+// 줄 하나에 약 0.08초라 40줄을 다 읽으면 3초가 넘는다(2026-12-23). 맞는 방이면 몇 줄 만에 기준을 채운다.
+function lastTexts(pid, title, enough) {
   const win = axArr($.AXUIElementCreateApplication(pid), 'AXWindows').filter((w) => sameTitle(axStr(w, 'AXTitle') || '', title));
   const out = [];
   const texts = (el, d) => { for (const k of axArr(el, 'AXChildren')) { if (axStr(k, 'AXRole') === 'AXTextArea') out.push(axStr(k, 'AXValue') || ''); else if (d) texts(k, d - 1); } };
-  for (const w of win) for (const sa of axArr(w, 'AXChildren')) for (const t of axArr(sa, 'AXChildren')) if (axStr(t, 'AXRole') === 'AXTable') axArr(t, 'AXRows').slice(-40).forEach((r) => texts(r, 2));
+  for (const w of win) for (const sa of axArr(w, 'AXChildren')) for (const t of axArr(sa, 'AXChildren')) if (axStr(t, 'AXRole') === 'AXTable') {
+    for (const r of axArr(t, 'AXRows').slice(-40).reverse()) { const had = out.length; texts(r, 2); if (out.length > had && enough && enough(out)) return out; }
+  }
   return out;
 }
 
@@ -69,6 +73,8 @@ function kakaoProcess(se) {
 function run(argv) {
   const [title, file, mode, recentFile] = argv;
   let phase = 'start';
+  const t0 = Date.now(), ms = {};
+  const lap = (k) => { ms[k] = Date.now() - t0; }; // 단계별 누적 시간(ms)
   try {
     const se = Application('System Events');
     const k = kakaoProcess(se);
@@ -120,17 +126,19 @@ function run(argv) {
     let f = find();
     if (!f) return JSON.stringify({ ok: false, step: 'WINDOW_NOT_OPEN', title });
     // 같은 이름 창이 둘이면 어느 쪽인지 제목으로는 못 가린다 — 아무 데도 쓰지 않는다
+    lap('window');
     if (sameCount > 1 && mode !== 'clear') return JSON.stringify({ ok: false, step: 'AMBIGUOUS_WINDOWS', count: sameCount });
     let room = null;
     if (recentFile && mode !== 'clear') {
       phase = 'room';
       const want = JSON.parse(ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(recentFile, $.NSUTF8StringEncoding, null)));
       // 방금 연 창은 말풍선이 늦게 찬다 — 맞을 때까지 최대 2.5초 본다
-      for (const t0 = Date.now(); want.length && (!room || Date.now() - t0 < 2500);) { room = roomMatches(want, lastTexts(p.unixId(), title)); if (room.ok) break; delay(0.1); }
+      for (const t0 = Date.now(); want.length && (!room || Date.now() - t0 < 2500);) { room = roomMatches(want, lastTexts(p.unixId(), title, (seen) => roomMatches(want, seen).ok)); if (room.ok) break; delay(0.1); }
       if (room && !room.ok) return JSON.stringify({ ok: false, step: 'ROOM_MISMATCH', hit: room.hit, of: room.of });
     }
+    lap('room');
     const verified = room ? `${room.hit}/${room.of}` : 'none';
-    if (mode === 'check') return JSON.stringify({ ok: true, step: 'ROOM_OK', room: verified });
+    if (mode === 'check') return JSON.stringify({ ok: true, step: 'ROOM_OK', room: verified, ms });
     phase = 'read';
     const cur = norm(f.box.value());
     if (mode === 'clear') {
@@ -159,15 +167,17 @@ function run(argv) {
       const left = wipe(f.box);
       return JSON.stringify({ ok: false, step: 'VALUE_MISMATCH', want: msg.length, got: got.length, at: i, wantCh: msg.charCodeAt(i), gotCh: got.charCodeAt(i), boxLen: left });
     }
-    if (mode !== 'send') return JSON.stringify({ ok: true, step: 'SET_ONLY', room: verified, len: msg.length, tries: f.tries });
+    lap('typed');
+    if (mode !== 'send') return JSON.stringify({ ok: true, step: 'SET_ONLY', room: verified, len: msg.length, tries: f.tries, ms });
     phase = 'press';
     const btns = f.w.buttons.whose({ name: '전송' })();
     if (!btns.length) return JSON.stringify({ ok: false, step: 'NO_SEND_BUTTON' });
     try { btns[0].actions.byName('AXPress').perform(); } catch (e) { /* 카톡은 AXPress에 오류를 내도 실제로 보낸다 — DB로 확인 */ }
     // 보내지면 입력칸이 빈다 — 비면 바로 끝내고, 아니면 0.5초까지만 본다(전송 여부는 DB로 판정)
     let after = -1;
+    lap('pressed');
     for (let i = 0; i < 10 && after !== 0; i++) { delay(0.05); try { after = (f.box.value() || '').length; } catch (e) {} }
-    return JSON.stringify({ ok: true, step: 'PRESSED', room: verified, boxAfter: after });
+    return JSON.stringify({ ok: true, step: 'PRESSED', room: verified, boxAfter: after, ms });
   } catch (e) {
     return JSON.stringify({ ok: false, step: 'AX_ERROR', phase, err: String(e) });
   }
