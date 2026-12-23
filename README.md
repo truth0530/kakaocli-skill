@@ -40,6 +40,7 @@ git clone https://github.com/Tygb99/kakaocli-skill.git ~/skills/kakaocli-skill
 ln -s ~/skills/kakaocli-skill ~/.claude/skills/kakaocli-skill     # Claude Code. 다른 에이전트는 그 에이전트의 스킬 폴더(예: ~/.agents/skills/)
 ```
 
+- 에이전트에게 맡기려면 [`docs/INSTALL_PROMPT.md`](docs/INSTALL_PROMPT.md)의 한 줄을 붙여 넣는다(설치·업데이트·프로젝트 연결까지).
 - 에이전트를 새로 시작해야 스킬 목록에 나타난다. 「카톡 검색해줘」처럼 말했을 때 `kakaocli-skill`을 읽으면 설치된 것이다.
 - SKILL.md의 `scripts/...` 명령은 이 폴더(`~/skills/kakaocli-skill`)에서 실행한다.
 - 예전 이름 `kakaocli-auth`로 설치했다면: 폴더를 `kakaocli-skill`로 옮기고, 스킬 폴더의 `kakaocli-auth` 링크를 지운 뒤 위 `ln -s`로 다시 건다. 스크립트에 옛 경로(`.../kakaocli-auth/scripts`)를 적어 둔 곳도 바꾼다.
@@ -52,6 +53,7 @@ ln -s ~/skills/kakaocli-skill ~/.claude/skills/kakaocli-skill     # Claude Code.
 | `pick-account-hash.sh` | plist에서 활성 계정 해시 하나 고르기 |
 | `recover-uid.py` | 계정 해시로 user ID 복구(멀티코어) |
 | `derive-key.py` | Device UUID + user ID → DB 열쇠 |
+| `kakao-room.py` | 방 하나의 번호·인원·최근 대화와, 낱말로 찾은 예전 대화를 한 번에 읽기(창을 열지 않음) |
 | `kakao_db.py` | env의 열쇠·DB 경로로 빠른 질의 (모듈·명령 겸용) |
 | `kakao-send.py` + `kakao-send-ui.js` | 채팅 창으로 글·사진·파일·이모티콘을 보내고 DB로 확인 |
 | `kakao-attach-ui.js` | 사진·파일을 「파일전송」 단추로 뒤에서 보내기(`--photo`·`--attach` 기본 길). 이름을 여러 개 주면 함께 골라 「사진 N장」 묶음 하나로 |

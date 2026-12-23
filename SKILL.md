@@ -109,6 +109,15 @@ kakaocli messages --chat-id <ID> --key "$KEY" --limit 3000 --json
 
 ## 5. 조회할 때 알아둘 것
 
+### 방 하나는 `kakao-room.py`로 한 번에 읽는다
+
+```bash
+export KAKAO_ENV_FILE=~/.config/<이름>/secrets.env
+python3 scripts/kakao-room.py "<방 이름>" -n 30 --find <낱말> --find <낱말> --since 2026-11-01
+```
+
+방 번호·창 제목·인원·안 읽은 글, 최근 글, 그보다 앞선 글 가운데 낱말이 든 것, 보낼 때 쓸 인자까지 나온다. DB만 읽어 창이 열리지 않고 읽음 처리도 없다(약 0.2초). 같은 이름의 방이 여럿이면 고르지 않고 후보만 낸다(`FAIL MANY_ROOMS`, 종료 코드 3 → `--chat-id`). 「이름이 비슷하고 더 최근인 방이 있다」가 나오면 옛 방을 집은 것일 수 있으니 다시 본다. 인증번호·비밀번호·토큰처럼 보이는 글은 가린다(`--raw`로 풀기) — 모양으로 고르는 것이라 다 가려지지는 않는다. 아래 SQL은 이 명령으로 안 되는 조회에 쓴다.
+
 ### 시각은 UTC다
 
 JSON의 `timestamp`는 `YYYY-MM-DDTHH:MM:SSZ` 형식이다. **`Z`를 무시하고 그대로 읽으면 9시간 어긋난다.** KST로 바꿔서 보고한다.
