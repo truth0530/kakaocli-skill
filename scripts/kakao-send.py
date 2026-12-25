@@ -925,7 +925,10 @@ def reply_target(a: argparse.Namespace, key: str, me: int) -> dict[str, object]:
     # 오픈채팅은 방(linkId)마다 이름이 다르다 — 그 방 linkId의 이름을 먼저, 없으면 아무 행이나
     link = kakao_db.q(key, f"SELECT coalesce(linkId,0) FROM NTChatRoom WHERE chatId={a.chat_id}")
     link_id = int(link[0][0]) if link else 0
-    nm = kakao_db.q(key, f"SELECT COALESCE(NULLIF(nickName,''), NULLIF(displayName,''), NULLIF(friendNickName,''), '') "
+    # 일반 방(linkId=0)의 답장 칸에는 내가 저장한 이름(displayName)이 보인다. 별명(nickName)을 먼저 쓰면
+    # 저장한 이름이 다른 친구에서 REPLY_TARGET_MISMATCH로 멈춘다(2026-12-24 실측).
+    nm = kakao_db.q(key, f"SELECT COALESCE(CASE WHEN linkId=0 THEN NULLIF(displayName,'') END, NULLIF(nickName,''), "
+                         f"NULLIF(displayName,''), NULLIF(friendNickName,''), '') "
                          f"FROM NTUser WHERE userId={author} ORDER BY (linkId={link_id}) DESC LIMIT 1")
     return {'text': '' if media else message, 'author': nm[0][0] if nm else '', 'self': author == me, 'sentAt': kst(sent_at),
             'threadRoot': thread_root, 'kind': 'media' if media else 'text', 'type': typ, 'dup': same > 1, 'same': same,
