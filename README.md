@@ -62,6 +62,9 @@ ln -s ~/skills/kakaocli-skill ~/.claude/skills/kakaocli-skill     # Claude Code.
 | `kakao-open-ui.js` | 본창 채팅 목록에서 닫힌 채팅 창 열기(`kakao-send.py --open`·`--open-only`) |
 | `kakao-reply-ui.js` | 글 하나에 답장·댓글(`kakao-send.py --reply-to`) |
 | `kakao-mention-ui.js` | 진짜 멘션 칩(`kakao-send.py --mention`) |
+| `kakao-dm.py` + `kakao-profile-ui.swift` | 단체방에 있는 한 사람의 프로필에서 1:1 창을 열어 글 하나를 보내고 DB로 확인(기본은 확인만) |
+| `kakao-window-close.js`, `kakao-banner-close.js` | 입력칸이 빈 채팅 창 닫기, 화면을 가린 알림 배너 닫기 |
+| `ui_lock.py` | 카톡 화면을 쓰는 명령이 겹치지 않게 잠그기 |
 | `extract-photos.py` | 사진 메시지의 원본 URL로 받아 방·발신자·시각 붙이기 |
 
 ## 출처

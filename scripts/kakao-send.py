@@ -71,6 +71,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import aside_cu  # noqa: E402
 import kakao_db  # noqa: E402
+from ui_lock import UiBusy, ui_lock  # noqa: E402
 
 DOWNLOADS = os.path.expanduser('~/Downloads')
 TYPES = {'photo': (2, 27), 'attach': (18,)}
@@ -1057,5 +1058,15 @@ def send_reply(a: argparse.Namespace, text: str, key: str, me: int) -> tuple[boo
         os.unlink(mpath)
 
 
+def locked_main() -> int:
+    """다른 보내기·창 열기와 화면이 겹치지 않게 잠그고 돈다."""
+    try:
+        with ui_lock():
+            return main()
+    except UiBusy as e:
+        print(f'FAIL {e}')
+        return 1
+
+
 if __name__ == '__main__':
-    sys.exit(main())
+    sys.exit(locked_main())
