@@ -156,6 +156,63 @@ class Dm(unittest.TestCase):
                 self.assertEqual((code, f.pressed), (2, 1))
                 self.assertTrue(line.startswith('UNKNOWN') and why in line and '다시 보내지 마라' in line, line)
 
+    def test_exception_after_press_is_unknown(self):
+        def ui_raises(fake):
+            real = fake.ui
+
+            def ui(*args):
+                real(*args)
+                raise OSError('화면 도구가 죽었다')
+            fake.ui = ui
+
+        def clear_raises(fake):
+            real = fake.ui
+            fake.ok, fake.step = False, 'AX_ERROR'
+
+            def ui(title, path, mode, recent=''):
+                if mode == 'clear':
+                    raise OSError('지우기 실패')
+                return real(title, path, mode)
+            fake.ui = ui
+
+        def db_raises(error):
+            def patch(fake):
+                real = fake.q
+
+                def q(key, sql):
+                    if 'm.logId>' in sql:
+                        raise error
+                    return real(key, sql)
+                fake.q = q
+            return patch
+
+        cases = {'ui': ui_raises, 'clear': clear_raises, 'db': db_raises(RuntimeError('DB 잠김')),
+                 'db_value': db_raises(ValueError('모양이 다르다')), 'interrupt': db_raises(KeyboardInterrupt())}
+        for why, patch in cases.items():
+            with self.subTest(why):
+                f = Fake()
+                patch(f)
+                code, line = self.go(f, '--send')
+                self.assertEqual((code, f.pressed, f.closed), (2, 1, [NAME, TITLE]))
+                self.assertTrue(line.startswith('UNKNOWN') and '다시 보내지 마라' in line, line)
+
+    def test_exception_before_press_is_fail(self):
+        f = Fake()
+        real = f.q
+
+        def q(key, sql):
+            if 'max(logId)' in sql:
+                raise RuntimeError('DB 잠김')
+            return real(key, sql)
+        f.q = q
+        code, line = self.go(f, '--send')
+        self.assertEqual((code, f.pressed), (1, 0))
+        self.assertTrue(line.startswith('FAIL'), line)
+
+    def test_close_error_does_not_hide_result(self):
+        with mock.patch.object(dm, 'osa', side_effect=OSError('x')), contextlib.redirect_stdout(io.StringIO()):
+            dm.close(NAME)
+
     def test_ui_error_but_delivered_is_ok(self):
         f = Fake(ok=False, step='AX_ERROR')
         self.assertEqual((self.go(f, '--send')[0], f.modes), (0, ['send', 'clear']))
@@ -183,6 +240,7 @@ class Dm(unittest.TestCase):
         self.assertEqual(self.old('BEFORE_OK\nFAIL ROOM_MISMATCH\n')[0], 1)
         self.assertEqual(self.old('{"step": "PRESSED"}\nFAIL NOT_IN_DB\n')[0], 2)
         self.assertEqual(self.old('')[0], 2)
+        self.assertEqual(self.old('BEFORE_OK members=2 same_text=0\n')[0], 2)  # 끝 줄 없이 죽음
 
 
 class Banner(unittest.TestCase):

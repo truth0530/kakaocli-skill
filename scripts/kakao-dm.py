@@ -164,7 +164,11 @@ def confirm(key: str, me: int, uid: int, text: str, top: int, wait: float = 15) 
 
 
 def close(name: str) -> None:
-    print('CLOSE', json.dumps(osa('kakao-window-close.js', name), ensure_ascii=False))
+    """창을 닫는다. 실패해도 보내기 결과를 덮지 않게 예외를 내지 않는다."""
+    try:
+        print('CLOSE', json.dumps(osa('kakao-window-close.js', name), ensure_ascii=False))
+    except Exception as e:
+        print('CLOSE 실패', type(e).__name__, e)
 
 
 def new_room(a: argparse.Namespace, key: str, me: int, group: str, who: dict[str, Any], text: str, clock: Clock) -> tuple[int, str]:
@@ -197,15 +201,21 @@ def new_room(a: argparse.Namespace, key: str, me: int, group: str, who: dict[str
         with tempfile.NamedTemporaryFile('w', suffix='.txt', encoding='utf-8') as f:
             f.write(text)
             f.flush()
-            res = ks.ui(who['name'], f.name, 'send')
-            print(json.dumps(res, ensure_ascii=False))
-            clock.lap('send')
-            dirty = res.get('step') in ks.DIRTY_STEPS
-            if not res.get('ok') and not dirty:
-                raise Stop(str(res.get('step')))
-            if dirty:
-                print(json.dumps(ks.ui(who['name'], f.name, 'clear'), ensure_ascii=False))
-        state, note = confirm(key, me, who['id'], text, top)
+            # 여기부터는 이미 눌렀을 수 있다. 어떤 예외든 「안 나감」으로 끝내지 않는다
+            try:
+                res = ks.ui(who['name'], f.name, 'send')
+                print(json.dumps(res, ensure_ascii=False))
+                clock.lap('send')
+                dirty = res.get('step') in ks.DIRTY_STEPS
+                if not res.get('ok') and not dirty:
+                    raise Stop(str(res.get('step')))  # 누르기 전에 스스로 멈춘 단계(BOX_NOT_EMPTY 등)
+                if dirty:
+                    print(json.dumps(ks.ui(who['name'], f.name, 'clear'), ensure_ascii=False))
+                state, note = confirm(key, me, who['id'], text, top)
+            except Stop:
+                raise
+            except (Exception, KeyboardInterrupt) as e:
+                state, note = 'unknown', f'{type(e).__name__} {e}'
         clock.lap('confirm')
         return (0, 'SENT_OK ' + note) if state == 'ok' else (2, 'UNKNOWN ' + note + ' — 다시 보내지 마라')
     finally:
@@ -233,8 +243,8 @@ def old_room(a: argparse.Namespace, chat: int, title: str, path: str, clock: Clo
     if end.startswith('SENT_OK'):
         log = next((x.split('logId=')[1] for x in out.splitlines() if x.startswith('TEXT_OK')), '')
         return 0, f'{end} chat={chat} logId={log}'
-    # 누른 뒤의 실패는 나갔을 수 있다
-    maybe = any(w in out for w in ('PRESSED', 'TEXT_OK', 'NOT_IN_DB', *ks.DIRTY_STEPS)) or end == 'FAIL NO_OUTPUT'
+    # 누른 뒤의 실패는 나갔을 수 있다. 끝 줄이 FAIL이 아니면 도중에 죽은 것이라 어디까지 갔는지 모른다
+    maybe = any(w in out for w in ('PRESSED', 'TEXT_OK', 'NOT_IN_DB', *ks.DIRTY_STEPS)) or not out or not end.startswith('FAIL')
     return (2, 'UNKNOWN ' + end + ' — 다시 보내지 마라') if maybe else (1, end)
 
 
