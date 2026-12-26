@@ -1,6 +1,6 @@
 ---
 name: kakaocli-skill
-description: "macOS kakaocli로 카카오톡 로컬 DB의 대화를 검색·조회·읽기. 톡방·오픈채팅 검색, 보낸 사람 이름 붙이기, kakaocli 인증 실패(auth·PRAGMA key), 느린 조회, 답장 대상 판정(threadId), 카톡 보내기·답장·사진(kakao-send.py)에 쓴다."
+description: "macOS kakaocli로 카카오톡 로컬 DB의 대화를 검색·조회·읽기. 톡방·오픈채팅 검색, 보낸 사람 이름 붙이기, kakaocli 인증 실패(auth·PRAGMA key), 느린 조회, 답장 대상 판정(threadId), 카톡 보내기·답장·사진(kakao-send.py), 이미 보낸 내 글 수정(kakao-edit.py)에 쓴다."
 ---
 
 # kakaocli 인증
@@ -493,6 +493,38 @@ python3 scripts/kakao-send.py --window "<창 제목>" --chat-id <CHAT_ID> --file
 - Aside는 MCP 서버마다 대화 목록에 「Aside CLI Computer Use」 세션을 하나 남긴다 — `aside_cu.py`가 끝날 때 이번에 새로 생긴 세션을 보관(archive)한다.
 - `이모티콘`·`미니 이모티콘`·`다음`·`이전`과 Aside가 찍는 역할 이름(`스크롤 영역`·`이미지`·`스크롤 막대`·`버튼`)은 한국어 화면에서 확인한 값이다.
 
+### 8-7. 이미 보낸 내 글 고치기 — `scripts/kakao-edit.py` (+ `kakao-edit-ax.swift`)
+
+명단·공지처럼 내용이 바뀌는 글을 새로 올리지 않고 그 자리에서 고칠 때 쓴다. 말풍선 메뉴의 「수정」을 눌러 글 전체를 새 글로 바꾸고, DB의 그 글이 새 글과 같은지 본다.
+
+```bash
+export KAKAO_ENV_FILE=~/.config/<이름>/secrets.env      # KAKAO_USER_ID 필요
+python3 scripts/kakao-edit.py --chat-id <CHAT_ID> --post <logId> --expect-members <인원> --file new.txt --base now.txt           # 미리보기(기본)
+python3 scripts/kakao-edit.py --chat-id <CHAT_ID> --post <logId> --expect-members <인원> --file new.txt --base now.txt --apply   # 실제 수정
+```
+
+1. 지금 글 전체를 DB에서 읽어 `now.txt`로 두고, 고친 글 **전체**를 `new.txt`로 쓴다(바뀐 부분만 넣으면 나머지가 사라진다).
+2. 방 창을 열어 둔다(`kakao-send.py --open-only`, §8-2). 미리보기로 바뀔 줄을 보고 사용자에게 보여 준다. 미리보기도 말풍선을 찾느라 창을 스크롤할 수 있다.
+3. `--apply`는 한 번만. 끝 줄 `EDIT_OK`만 성공이다.
+
+- **승인:** 수정도 밖으로 나가는 일이다. 사용자가 정한 글과 내용만 고친다. 「계속 갱신해」처럼 맡겼으면 그 글과 정한 범위 안에서만 하고, 반드시 `--base`를 준다 — 그사이 사용자가 직접 고쳤으면 덮지 않고 `POST_CHANGED_SINCE_BASE`로 멈춘다.
+- **화면 전에 보는 것:** 인원, 내 글인지, 글자 글인지(지운 글 제외), 24시간 안인지, `--base`와 같은지, 그 방에 같은 글이 하나뿐인지.
+- **화면에서 보는 것:** 같은 제목 창이 하나이고 인원이 같은지, 입력칸이 비었는지, 원문과 똑같은 말풍선이 하나인지, 메뉴에 이름이 정확히 「수정」인 항목이 하나인지, 「메시지 수정」 표시와 입력칸 원문, 넣은 뒤의 글. 하나라도 다르면 「닫기」로 취소한다. **같은 메뉴에 「모두에게서 삭제」가 있으니 순서나 좌표로 누르지 않는다.**
+- **누른 뒤 보는 것:** DB 글이 새 글과 같고 `revision`이 늘었는지, 수정 대신 새 글로 나가지 않았는지, 지워진 글이 없는지, 입력칸이 비었는지.
+- 메뉴는 `AXCancel`로 닫히지 않는다. 메뉴가 떠 있을 때만 카톡 PID에 Esc를 보낸다. 메뉴를 열기 전에는 사용자가 손을 뗄 때까지 최대 60초 기다린다(`USER_BUSY`).
+- **제한:** 카톡 맥 26.10.0, 한국어 화면에서만 확인했다. 글자 글만, 3,900자까지. 보낸 지 24시간 안에만 고칠 수 있다고 알려져 있고(직접 확인하지는 않았다) 도구도 그 뒤에는 멈춘다. `--bundle-id`·`--pid`(§8-5)는 지원하지 않는다. `swiftc`(Xcode 명령줄 도구)와 손쉬운 사용 권한이 있어야 한다.
+- 고치기 전 글은 `~/.local/state/kakaocli-skill/edit/`에 남는다(권한 600). 대화 내용이므로 저장소에 넣지 않는다. 되돌리려면 그 파일로 다시 수정하되 이것도 승인받는다.
+- `kakao-send.py`와 동시에 돌리지 않는다. 잠금은 수정끼리만 막는다.
+
+| 끝 줄 | 뜻과 할 일 |
+|---|---|
+| `NO_TITLE`·`WINDOW_NOT_OPEN` | `--window`로 창 제목을 준다 / 창을 연 뒤 다시 |
+| `BOX_NOT_EMPTY`·`NOT_PLAIN_BOX`·`ALREADY_EDITING` | 사용자가 쓰던 글이나 답장·수정 상태가 있다. 건드리지 말고 알린다 |
+| `TARGET_NOT_FOUND`·`TARGET_AMBIGUOUS`·`SAME_TEXT_ELSEWHERE` | 글을 하나로 못 정했다. 고치지 않았다 |
+| `NO_EDIT_ITEM` | 메뉴에 「수정」이 없다. 다른 항목을 누르지 말고 멈춰서 알린다 |
+| `EDIT_STATE_NOT_CONFIRMED`·`NEW_TEXT_NOT_CONFIRMED` | 취소했다. 출력 `stillEditing`이 `true`이거나 `boxLeft`가 0이 아니면 창을 먼저 본다 |
+| `NOT_IN_DB`·`AX_NO_RESULT`·`DB_CHECK_FAILED`·`EDITED_BUT_…` | 고쳐졌을 수도 있다. **다시 하지 말고** 방의 글을 먼저 본다 |
+
 ---
 
 ## 점검
@@ -513,6 +545,7 @@ python3 scripts/kakao-send.py --window "<창 제목>" --chat-id <CHAT_ID> --file
 - [ ] 이모티콘은 `EMOTICON_OK`(DB path가 요청과 같음)로 판단했는가, Aside Computer Use가 켜져 있는가(§8-6)
 - [ ] 창을 열기 전에 그 방이 남의 1:1 방이 아닌지 봤는가(열면 읽음 처리된다), 같은 이름 줄은 `--open-hint`로 골랐는가(§8-2)
 - [ ] 답장은 `REPLY_OK`(DB 연결)로, 멘션은 `MENTION_OK`(DB mentions)로 판단했는가 — 「@이름」 글자를 붙여 넣지 않았는가(§8-3·8-4)
+- [ ] 보낸 글 수정은 사용자가 정한 글과 내용인가, `--base`를 줬는가, `EDIT_OK`로만 판단했는가(§8-7)
 - [ ] 카톡을 둘 띄웠다면 `--bundle-id`·`--pid`와 그 계정 DB 값을 맞췄는가(§8-5)
 - [ ] 이 기기 값(user ID·chatId·방 이름)을 SKILL.md가 아니라 `LOCAL.md`에 적었는가(§6)
 - [ ] 사진을 찾고 있다면 — 로컬/Cache.db 말고 `scripts/extract-photos.py`(NTChatMessage type=2·27)로 받았는가. 4일 지난 건 410이라 사용자 캡처로 넘겼는가(§5)

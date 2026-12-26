@@ -19,6 +19,7 @@ macOS 카카오톡 데스크톱의 로컬 DB를 [kakaocli](https://github.com/si
 - 카카오 이모티콘 보내기(`--emoticon`) — 이모티콘 창의 탭·칸은 접근성으로 누를 수 없어 그 누르기만 Aside Computer Use에 맡긴다(Aside 앱·CLI 필요)
 - 닫힌 채팅 창 열기(본창 목록에서 그 방 줄을 선택하고 Return — 목록을 다 읽지 않고 DB 순서로 짐작한 줄 근처에서 이름과 인원이 모두 맞는 줄만 골라, 2,610줄 목록에서 1.0~1.6초(2026-12-23). 카톡 설정 「오픈채팅 목록 분리」가 켜져 있으면 목록을 그 방 쪽(채팅/오픈채팅)으로 바꿔 찾고 되돌리기, 꺼져 있으면 한 목록에서 바로, 같은 이름 줄은 배지·미리보기로 고르기)
 - 특정 글에 답장(오픈채팅은 「댓글」)하고 DB로 답장 연결 확인. 답장을 못 붙이면 입력칸을 비운 뒤 보통 글로 보내는 `--reply-fallback`
+- 이미 보낸 내 글을 그 자리에서 고치기(`kakao-edit.py`, 기본은 미리보기, 실제 수정은 `--apply`)
 - 보내기 직전에 창의 최근 글을 그 방 DB와 맞춰 보고, 다른 방이거나 같은 이름 창이 둘이면 보내지 않음(`ROOM_MISMATCH`·`AMBIGUOUS_WINDOWS`). 3,999자를 넘는 글도 보내기 전에 멈춤
 - 보낸 뒤 DB 글을 파일과 글자 대조(`CONTENT SAME`), 창 이름이 다른 방이면 `WRONG_ROOM`으로 알림, 실패해도 입력칸에 글을 남기지 않음
 - 붙여 넣은 「@이름」이 아닌 진짜 멘션 칩 만들기
@@ -62,6 +63,7 @@ ln -s ~/skills/kakaocli-skill ~/.claude/skills/kakaocli-skill     # Claude Code.
 | `kakao-open-ui.js` | 본창 채팅 목록에서 닫힌 채팅 창 열기(`kakao-send.py --open`·`--open-only`) |
 | `kakao-reply-ui.js` | 글 하나에 답장·댓글(`kakao-send.py --reply-to`) |
 | `kakao-mention-ui.js` | 진짜 멘션 칩(`kakao-send.py --mention`) |
+| `kakao-edit.py` + `kakao-edit-ax.swift` | 이미 보낸 내 글을 「수정」으로 고치고 DB로 확인(기본은 미리보기, 실제 수정은 `--apply`) |
 | `extract-photos.py` | 사진 메시지의 원본 URL로 받아 방·발신자·시각 붙이기 |
 
 ## 출처
